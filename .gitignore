@@ -1,0 +1,16 @@
+# Opt in only reviewed source. Local configuration, bundles and captures stay private.
+*
+!.gitignore
+!build.sh
+!verify.sh
+!README.md
+!SECURITY.md
+!Info.plist
+!main.swift
+!Reader.swift
+!Replies.swift
+!DesktopGoal.swift
+!DesktopActivity.swift
+!GoalEditor.swift
+!Stack.swift
+!Windows.swift
