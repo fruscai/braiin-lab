@@ -127,15 +127,25 @@ final class DesktopActivity {
 
     // Inspect only a newly appended user item in the exact expected turn.
     // Never treat a cleared editor or matching old message as delivery.
-    func messageOrdinal(_ row:Chat,text:String?=nil)->Int64? {
+    func messageOrdinal(_ row:Chat,text:String?=nil,clientID:String?=nil)->Int64? {
         guard !row.turnID.isEmpty else{return nil}
         let uri=home.appendingPathComponent(".codex/thread_history_1.sqlite").absoluteString+"?mode=ro"
         guard query("ATTACH DATABASE ? AS delivery",[uri],{_ in}) else{return nil}
         var sql="SELECT MAX(rollout_ordinal) FROM delivery.thread_items WHERE thread_id=? AND turn_id=?"
         var args=[row.id,row.turnID]
         if let text {
-            sql+=" AND item_type='userMessage' AND EXISTS (SELECT 1 FROM json_each(item_json,'$.content') WHERE json_extract(value,'$.type')='text' AND json_extract(value,'$.text')=?)"
+            sql+="""
+             AND item_type='userMessage' AND json_array_length(item_json,'$.content')=1
+             AND json_extract(item_json,'$.content[0].type')='text'
+             AND json_extract(item_json,'$.content[0].text')=?
+             AND coalesce(json_array_length(item_json,'$.content[0].text_elements'),0)=0
+            """
             args.append(text)
+        }
+        if let clientID {
+            guard text != nil,!clientID.isEmpty else {return nil}
+            sql+=" AND json_extract(item_json,'$.clientId')=?"
+            args.append(clientID)
         }
         var result:Int64?
         guard query(sql,args,{ s in

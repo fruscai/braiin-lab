@@ -94,12 +94,20 @@ enum DesktopReply {
         if !choice,!row.isChatGPT,row.parent==nil,let owner=Connection.desktopOwner(for:row.id) {
             guard (try? owner.canSteer(row))==true else{return .changed}
             let input:Object=["type":"text","text":text,"text_elements":[]]
+            let clientID=UUID().uuidString.lowercased()
             do {
                 let receipt=try owner.ask(.steer,["threadId":row.id,"expectedTurnId":row.turnID,
-                    "clientUserMessageId":UUID().uuidString.lowercased(),"input":[input]])
-                return receipt["turnId"] as? String==row.turnID ? .submitted:.check
+                    "clientUserMessageId":clientID,"input":[input]])
+                guard receipt["turnId"] as? String==row.turnID else {return .check}
             } catch Failure.rejected {return .changed}
-            catch {return .check} // Never send a second copy after a lost response.
+            catch { /* A lost acknowledgment can still have a saved receipt. */ }
+            // Same identity check as the original BRAIIN. A turn ID alone
+            // does not establish that this particular message was applied.
+            for attempt in 0..<24 {
+                if attempt>0 {Thread.sleep(forTimeInterval:0.15)}
+                if DesktopActivity()?.messageOrdinal(row,text:text,clientID:clientID) != nil {return .submitted}
+            }
+            return .check // Never send a second copy after a lost response.
         }
         guard let window=reader.verifiedWindow(row) else{return .changed}
         if choice {return answer(text,row:row,window:window,reader:reader)}
