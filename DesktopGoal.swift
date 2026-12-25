@@ -40,7 +40,7 @@ struct DesktopGoal {
         guard found.count==1 else {throw Failure.invalid}
         return found[0]
     }
-    private func click(_ control:AXUIElement,_ window:AXUIElement,_ pid:pid_t)throws {
+    private func press(_ control:AXUIElement,_ window:AXUIElement)throws {
         let expected=str(control,"AXTitle")
         guard desktopPress(control,window,validate:{
             WindowInventory.title(window)==row.title && str(control,"AXTitle")==expected
@@ -48,15 +48,10 @@ struct DesktopGoal {
         Thread.sleep(forTimeInterval:0.4)
     }
     func submit(reader:Reader)throws {
-        guard AXIsProcessTrusted(),!row.rawGoal.isEmpty,!row.title.isEmpty,
-              let app=NSRunningApplication.runningApplications(withBundleIdentifier:"com.openai.codex").first(where:{$0.bundleURL?.path=="/Applications/ChatGPT.app"}) else {throw Failure.invalid}
+        guard AXIsProcessTrusted(),!row.rawGoal.isEmpty,!row.title.isEmpty else {throw Failure.invalid}
         // Keep the same live window across Spaces. A fresh AXWindows list
         // may omit it. Never substitute a different same-title window.
         guard let w=reader.verifiedWindow(row) else {throw Failure.rejected}
-        func foreground()->Bool {
-            app.isActive && attribute(w,"AXMain") as? Bool==true &&
-            ((attribute(AXUIElementCreateApplication(app.processIdentifier),"AXWindows") as? [AXUIElement])?.contains{CFEqual($0,w)}==true)
-        }
         let initial=try tree(w)
         let expected=editableGoal(row.rawGoal)
         func compact(_ text:String)->String{text.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")}
@@ -65,22 +60,18 @@ struct DesktopGoal {
         // still prove its identity from the complete field before writing.
         guard matchesHeader || edit.replace else {throw Failure.invalid}
         if edit.removing {
-            try click(unique(initial,"AXButton","Clear goal"),w,app.processIdentifier)
+            try press(unique(initial,"AXButton","Clear goal"),w)
             return
         }
         if !edit.replace {
             guard edit.state=="active" || edit.state=="paused" else {throw Failure.invalid}
-            try click(unique(initial,"AXButton",edit.state=="active" ? "Resume goal":"Pause goal"),w,app.processIdentifier)
+            try press(unique(initial,"AXButton",edit.state=="active" ? "Resume goal":"Pause goal"),w)
             return
         }
         guard edit.state=="active" else {throw Failure.invalid}
         if !initial.contains(where:{str($0,"AXRole")=="AXTextArea" && str($0,"AXTitle")=="Goal"}) {
             let editButton=try unique(initial,"AXButton","Edit goal")
-            if foreground() {try click(editButton,w,app.processIdentifier)}
-            else {
-                guard AXUIElementPerformAction(editButton,kAXPressAction as CFString) == .success else {throw Failure.rejected}
-                Thread.sleep(forTimeInterval:0.45)
-            }
+            try press(editButton,w)
         }
         var opened:AXUIElement?
         for attempt in 0..<8 {
@@ -90,7 +81,7 @@ struct DesktopGoal {
         guard let field=opened else {throw Failure.invalid}
         func ready()->Bool {
             WindowInventory.title(w)==row.title &&
-            attribute(w,"AXMinimized") as? Bool==false && (!foreground() || NSEvent.pressedMouseButtons==0)
+            attribute(w,"AXMinimized") as? Bool==false
         }
         func value()->String? {
             guard let raw=attribute(field,"AXValue") as? String else {return nil}
@@ -113,12 +104,6 @@ struct DesktopGoal {
             if attribute(save,"AXEnabled") as? Bool != true {continue}
             guard value()==edit.text else {throw Failure.invalid}
             guard reader.verifiedWindow(row) != nil,ready(),value()==edit.text else {throw Failure.invalid}
-            if !foreground() {
-                // No cursor or key events in another Space. Only address
-                // this exact Save control and independently read back the Goal.
-                guard AXUIElementPerformAction(save,kAXPressAction as CFString) == .success else {throw Failure.rejected}
-                return
-            }
             guard desktopPress(save,w,validate:{ready() && value()==edit.text && str(save,"AXTitle")=="Save"}) else {throw Failure.invalid}
             return
         }

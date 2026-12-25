@@ -103,6 +103,10 @@ final class Feed:ObservableObject {
     @Published var more=false
     @Published private(set) var folded=false
     var panelWidth:CGFloat { folded ? 216 : large ? 476 : 356 }
+    func panelSize(limit:CGFloat,measure:()->CGFloat)->NSSize {
+        if folded {return NSSize(width:panelWidth,height:61)}
+        return NSSize(width:panelWidth,height:min(limit,max(61,measure())))
+    }
     var onPanelSizeChange:(()->Void)?
     func setFolded(_ value:Bool) {
         folded=value
@@ -615,10 +619,11 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let frame=display.visibleFrame
         let newLimit=min(870,frame.height-28)
         if newLimit != limit {limit=newLimit;host.rootView=PanelView(feed:feed,limit:limit)}
-        host.layoutSubtreeIfNeeded()
-        // Collapsing must not depend on the previous expanded content's
-        // fitting size or wait for a background refresh.
-        let size=NSSize(width:feed.panelWidth,height:feed.folded ? 61 : min(limit,host.fittingSize.height))
+        // Minimize without laying out a potentially long conversation.
+        let size=feed.panelSize(limit:limit) {
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
         let x=min(max(frame.minX,point.x-size.width),frame.maxX-size.width)
         let y=min(max(frame.minY,point.y-size.height),frame.maxY-size.height)
         let dest=NSRect(x:x,y:y,width:size.width,height:size.height)
@@ -653,8 +658,32 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
     }
 }
+#if BRAIIN_PANEL_CHECK
+// Exercise production size transitions without constructing a window,
+// opening a conversation, writing preferences or posting an input event.
+precondition(diagnostic)
+let checkFeed=Feed()
+var invalidations=0
+checkFeed.onPanelSizeChange={invalidations+=1}
+for large in [false,true] {
+    checkFeed.setLarge(large)
+    let width:CGFloat=large ? 476:356
+    precondition(!checkFeed.folded && checkFeed.panelWidth==width)
+    checkFeed.setFolded(true)
+    let compact=checkFeed.panelSize(limit:870){fatalError("Minimize measured the chat")}
+    precondition(compact==NSSize(width:216,height:61))
+    checkFeed.setFolded(false)
+    precondition(checkFeed.panelWidth==width && checkFeed.large==large)
+}
+checkFeed.setFolded(true)
+checkFeed.setLarge(false)
+precondition(!checkFeed.folded && !checkFeed.large && checkFeed.panelWidth==356)
+precondition(invalidations==8)
+print("Panel size transitions passed without UI")
+#else
 let app=NSApplication.shared
 let delegate=App()
 app.setActivationPolicy(.accessory)
 app.delegate=delegate
 app.run()
+#endif

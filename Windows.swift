@@ -214,42 +214,16 @@ extension Reader {
     }
 }
 
-// Some Electron controls have no AXPress action. Never raise Desktop or
-// click through another app. Check the exact control again after hover.
+// Use the control itself, even across Spaces. Never move the pointer,
+// post mouse events or click a screen position when AXPress is unavailable.
 func desktopPress(_ button:AXUIElement,_ window:AXUIElement,validate:()->Bool)->Bool {
-    var pid:pid_t=0
-    guard AXUIElementGetPid(window,&pid) == .success,
-          ax(button,"AXEnabled") as? Bool==true,validate() else{return false}
-    var actions:CFArray?
-    guard AXUIElementCopyActionNames(button,&actions) == .success else{return false}
-    if (actions as? [String])?.contains("AXPress")==true {
-        return AXUIElementPerformAction(button,kAXPressAction as CFString) == .success
-    }
-    func ready()->Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier==pid &&
-        ax(window,"AXMain") as? Bool==true && NSEvent.pressedMouseButtons==0
-    }
-    var pos=CGPoint.zero,size=CGSize.zero
-    guard ready(),let p=ax(button,"AXPosition"),let s=ax(button,"AXSize"),
-          AXValueGetValue(p as! AXValue,.cgPoint,&pos),AXValueGetValue(s as! AXValue,.cgSize,&size),
-          size.width>1,size.height>1,let old=CGEvent(source:nil)?.location else{return false}
-    let point=CGPoint(x:floor(pos.x+size.width/2),y:floor(pos.y+size.height/2))
-    func event(_ type:CGEventType)->CGEvent? {
-        CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left)
-    }
-    guard let move=event(.mouseMoved),let down=event(.leftMouseDown),let up=event(.leftMouseUp) else{return false}
-    move.post(tap:.cghidEventTap)
-    defer {if CGEvent(source:nil)?.location==point {CGWarpMouseCursorPosition(old)}}
-    Thread.sleep(forTimeInterval:0.24)
-    var hit:AXUIElement?
-    guard ready(),validate(),ax(button,"AXEnabled") as? Bool==true,
-          AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,
-          let hit,CFEqual(hit,button) || (ax(hit,"AXRole") as? String=="AXStaticText" && (ax(hit,"AXParent").map{CFEqual($0,button)} ?? false)),CGEvent(source:nil)?.location==point,ready() else{return false}
-    down.post(tap:.cghidEventTap)
-    Thread.sleep(forTimeInterval:0.05)
-    up.post(tap:.cghidEventTap)
-    Thread.sleep(forTimeInterval:0.1)
-    return true
+    var windowPID:pid_t=0,controlPID:pid_t=0
+    guard AXUIElementGetPid(window,&windowPID) == .success,
+          AXUIElementGetPid(button,&controlPID) == .success,windowPID==controlPID,
+          ax(window,"AXMinimized") as? Bool==false else {return false}
+    if let owner=ax(button,"AXWindow"),!CFEqual(owner,window) {return false}
+    guard ax(button,"AXEnabled") as? Bool==true,validate() else {return false}
+    return AXUIElementPerformAction(button,kAXPressAction as CFString) == .success
 }
 
 // Desktop's Window menu can list named windows omitted by AXWindows on

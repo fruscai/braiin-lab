@@ -150,9 +150,10 @@ enum DesktopReply {
             if steer && (baseline==nil || !currentTurn()) {return .changed}
             // Exactly one press. Do not click screen coordinates for a control
             // that can turn into Stop between observation and delivery.
-            guard WindowInventory.title(window)==row.title,fieldValue(current)==text,
-                  enabled(candidates[0]),title(candidates[0])==action,
-                  AXUIElementPerformAction(candidates[0],kAXPressAction as CFString) == .success else{return .check}
+            guard desktopPress(candidates[0],window,validate:{
+                WindowInventory.title(window)==row.title && fieldValue(current)==text &&
+                title(candidates[0])==action
+            }) else{return .check}
             for _ in 0..<20 {
                 Thread.sleep(forTimeInterval:0.15)
                 if let baseline {

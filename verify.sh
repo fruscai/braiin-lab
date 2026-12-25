@@ -20,6 +20,8 @@ if LC_ALL=C grep -El '(/U[s]ers/[^/]+/|/var/fol[d]ers/|[[:xdigit:]]{8}-[[:xdigit
   echo "Review possible private data"; exit 1
 fi
 echo "Source allowlist and pattern scan passed"
+/usr/bin/swiftc -D BRAIIN_PANEL_CHECK *.swift -o "$tmp/size-check"
+"$tmp/size-check" --check
 sh build.sh
 bundle="Braiin Lab.app"
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist"

@@ -30,6 +30,13 @@ for action in App.drag App.toggleVisibility App.toggleFold App.compactPanel Feed
 done
 echo "Compiled control and action inventory passed"
 /usr/bin/swiftc -O "$@" -o "$bundle/Contents/MacOS/BraiinLab"
+# Check the linked executable too, including any future helper source.
+/usr/bin/nm -u "$bundle/Contents/MacOS/BraiinLab" > "$tmp/imports"
+if grep -Eq '_(CGWarpMouseCursorPosition|CGDisplayMoveCursorToPoint|CGEventPost|CGEventCreateMouseEvent|CGEventCreateKeyboardEvent|CGPostMouseEvent|CGPostKeyboardEvent|CGPostScrollWheelEvent)' "$tmp/imports"; then
+  echo "Unexpected cursor or keyboard control in Lab. Existing app unchanged." >&2
+  exit 1
+fi
+echo "Input injection import check passed"
 /usr/bin/codesign --force -s "${BRAIIN_SIGN_IDENTITY:--}" "$bundle"
 /usr/bin/codesign --verify --strict "$bundle"
 if [ -e "$name" ]; then

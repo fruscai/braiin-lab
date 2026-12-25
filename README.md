@@ -26,7 +26,7 @@ The app scans windows every two seconds. A separate read-only watcher follows lo
 
 Choose **Check for Updates** in the app menu to check [GitHub releases](https://github.com/fruscai/braiin-lab/releases). When a newer numbered stable version is available, the menu links to the release list. Source commits alone do not count as releases. Installation is manual. Review changes, preserve drafts, quit Lab, run `git pull --ff-only` from your clean checkout, then rebuild and reopen. A previous bundle stays beside the new build. A new ad hoc signature may require fresh Accessibility permission. A local signing identity can be selected with `BRAIIN_SIGN_IDENTITY`.
 
-Run `sh verify.sh` from a Git checkout to check the staged file list, common private-data patterns, build and signature in a temporary directory. This does not launch ChatGPT, trigger UI actions or prove message delivery.
+Run `sh verify.sh` from a Git checkout to check the staged file list, common private-data patterns, sizing transitions, compiled controls, input event imports, build and signature in a temporary directory. This does not launch ChatGPT, trigger UI actions or prove message delivery.
 
 For live acceptance, use owner-approved existing chats only. Compare the visible title and active turn, move to another Space while leaving that window unminimized, and verify each user-initiated change in the original conversation. A successful Steer must reach the same turn exactly once. A Goal edit must persist with the requested status. Confirm an answered question disappears on both sides. Check that focus and unrelated windows are unchanged.
 
