@@ -130,16 +130,44 @@ final class Feed:ObservableObject {
     }()
     @Published var hidden = (try? JSONDecoder().decode([Dismissal].self,from:UserDefaults.standard.data(forKey:"hiddenRows") ?? Data())) ?? []
     let selectedIDs:[String]? = diagnostic ? ids() : nil
-    @Published var needsAccess=false
+    private let monitorWindows:Bool
+    @Published private(set) var needsAccess:Bool
+    init(monitorWindows:Bool=true) {
+        self.monitorWindows=monitorWindows
+        needsAccess = !diagnostic && (!monitorWindows || !AXIsProcessTrusted())
+    }
+    var appName:String {Bundle.main.bundleURL.deletingPathExtension().lastPathComponent}
+    // Check independently of the serial window reader. A blocked scan must
+    // not block setup, and no OS prompt is raised on startup or by a timer.
+    @discardableResult
+    func checkWindowAccess()->Bool {
+        let missing = !diagnostic && (!monitorWindows || !AXIsProcessTrusted())
+        if missing != needsAccess {
+            needsAccess=missing
+            if busy {again=true}
+            onChange?()
+        }
+        return !missing && !diagnostic
+    }
+    func openAccessibility() {
+        guard !diagnostic else {return}
+        if checkWindowAccess() {refresh();return}
+        if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+           NSWorkspace.shared.open(url) {return}
+        error="Open System Settings → Privacy & Security → Accessibility."
+        onChange?()
+    }
     private let reader=Reader()
     private let queue=DispatchQueue(label:"braiin.read",qos:.utility)
     var onChange:(()->Void)?
     var busy=false, again=false
     var lastSuccess=Date.distantPast
     var shown:[Chat] {
-        // Desktop membership is independent of account-wide activity.
+        // Without AX, use verified running work. An active turn alone
+        // never sets windowOpen or unlocks window-only actions.
         let result = rows.filter{ r in
-            diagnostic || r.windowOpen || r.attention || kept.contains(r.id)
+            diagnostic || r.windowOpen || r.attention || kept.contains(r.id) ||
+            (needsAccess && !r.isChatGPT && r.live=="Running")
         }
         return result.sorted { a,b in
             if a.attention != b.attention {return a.attention}
@@ -211,24 +239,34 @@ final class Feed:ObservableObject {
     }
     @Published private(set) var reloading=false
     @Published private(set) var reloadFeedback=""
-    private var reloadQueued=false
+    private var reloadQueued:Int?
     private var reloadNumber=0
 
     func reload() {
+        checkWindowAccess()
         guard !reloading else {return}
         reloadNumber+=1
-        reloadQueued=true
+        let number=reloadNumber
+        reloadQueued=number
         reloading=true
-        reloadFeedback="Reloading…"
+        reloadFeedback="Refreshing…"
+        onChange?()
+        DispatchQueue.main.asyncAfter(deadline:.now()+6) { [weak self] in
+            guard let self,self.reloading,self.reloadNumber==number else {return}
+            self.reloadQueued=nil
+            self.finishReload(number,"Still checking…")
+        }
         refresh()
     }
-    private func finishReload(_ message:String) {
+    private func finishReload(_ number:Int,_ message:String) {
+        guard number==reloadNumber else {return}
         reloading=false
         reloadFeedback=message
-        let number=reloadNumber
+        onChange?()
         DispatchQueue.main.asyncAfter(deadline:.now()+3) { [weak self] in
-            guard let self,self.reloadNumber==number else {return}
+            guard let self,self.reloadNumber==number,self.reloadFeedback==message else {return}
             self.reloadFeedback=""
+            self.onChange?()
         }
     }
     private(set) var windowScanFailed=false
@@ -309,25 +347,24 @@ final class Feed:ObservableObject {
             recent=[];rows=[];note="Data expired · reconnecting";onChange?()
         }
         guard !busy else {again=true;return}
-        let openOnly = !diagnostic && AXIsProcessTrusted()
-        needsAccess = !diagnostic && !openOnly
+        let openOnly=checkWindowAccess()
         busy=true
         let manual=reloadQueued
-        reloadQueued=false
+        reloadQueued=nil
         let selection=selectedIDs,pins=kept
         var details=Set(hidden.map{$0.id})
         if let id=expanded {details.insert(id)}
         if diagnostic {details.formUnion(ids())}
         let requested=details
         queue.async { [self] in
-            if manual {reader.reconnect()}
+            if manual != nil {reader.reconnect()}
             let result=try? reader.snapshot(selection,keeping:pins,details:requested,windows:openOnly)
             let candidates=reader.recent
             DispatchQueue.main.async { [self] in
                 busy=false
                 defer { if again {again=false;refresh()} }
-                guard selection==selectedIDs,pins==kept else {
-                    if manual {reloadQueued=true}
+                guard selection==selectedIDs,pins==kept,openOnly==checkWindowAccess() else {
+                    if let manual,manual==reloadNumber,reloading {reloadQueued=manual}
                     again=true;return
                 }
                 guard let result else {
@@ -347,7 +384,7 @@ final class Feed:ObservableObject {
                         rows=prior
                     } else {rows=[]}
                     note=openOnly ? "Rechecking windows…" : "Reader offline · retrying"
-                    if manual {finishReload("Reload failed · retrying")}
+                    if let manual {finishReload(manual,"Retrying…")}
                     onChange?();return
                 }
                 for r in result {
@@ -387,9 +424,7 @@ final class Feed:ObservableObject {
                 }
                 if let id=expanded,!shown.contains(where:{$0.id==id}) {expanded=nil}
                 if shown.count<=5 {more=false}
-                if manual {
-                    finishReload(needsAccess ? "Window access needed" : "Reloaded · "+String(shown.count)+" watched")
-                }
+                if let manual {finishReload(manual,"Updated · "+String(shown.count)+" watched")}
                 onChange?()
             }
         }
@@ -510,7 +545,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
             icon=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
             icon.button?.target=self;icon.button?.action = #selector(toggle)
             icon.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
-            icon.button?.toolTip="Braiin Lab · Click to show or hide · Right-click for window controls"
+            icon.button?.toolTip=feed.appName+" · Click to show or hide · Right-click for window controls"
         }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         feed.onPanelSizeChange={ [weak self] in
@@ -531,6 +566,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         let poll=Timer(timeInterval:diagnostic ? 3 : 2,repeats:true){[weak self] _ in
             guard let self else {return}
+            feed.checkWindowAccess()
             if !feed.busy {feed.refresh()}
         }
         poll.fireDate=Date().addingTimeInterval(poll.timeInterval)
@@ -539,6 +575,14 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         RunLoop.main.add(poll,forMode:.modalPanel)
         timer=poll
         if diagnostic {DispatchQueue.main.asyncAfter(deadline:.now()+35){exit(3)}}
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
+        guard !diagnostic, panel != nil else {return false}
+        explicitlyHidden=false
+        feed.setFolded(false)
+        panel.orderFrontRegardless()
+        feed.refresh()
+        return false
     }
     @objc func spaceChanged(){DispatchQueue.main.asyncAfter(deadline:.now()+0.25){self.feed.refresh()}}
     @objc func toggle(){

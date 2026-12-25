@@ -23,7 +23,9 @@ echo "Source allowlist and pattern scan passed"
 /usr/bin/swiftc -D BRAIIN_PANEL_CHECK *.swift -o "$tmp/size-check"
 "$tmp/size-check" --check
 sh build.sh
-bundle="Braiin Lab.app"
+number=$(/usr/bin/plutil -extract CFBundleVersion raw Info.plist)
+bundle=$(printf 'Braiin Lab %02d.app' "$number")
+test "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$bundle/Contents/Info.plist").app" = "$bundle"
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist"
 /usr/bin/codesign --verify --deep --strict "$bundle"
 test -x "$bundle/Contents/MacOS/BraiinLab"

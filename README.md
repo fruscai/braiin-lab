@@ -9,8 +9,8 @@ A small macOS menu bar overlay for open ChatGPT windows, Codex agents, side conv
 Use a Mac with a current Swift compiler and the ChatGPT desktop app installed in Applications. The reader depends on the bundled Codex CLI and local history schema. No package installation or cloud API key is required.
 
 1. Review the source, especially [the security notes](SECURITY.md).
-2. Run `sh build.sh` in this directory, then `open "Braiin Lab.app"`.
-3. Allow Accessibility for the copy you built if you want to monitor open windows. Visit the Spaces you use once so macOS exposes their windows. The flask in the menu bar toggles the panel.
+2. Run `sh build.sh` in this directory, then open the numbered app printed by the build.
+3. Running Codex chats and pins are available while window access is off. Choose **Open Accessibility Settings** in the panel and enable the numbered copy for window discovery. If it is missing, drag the app from the card into the list. Braiin checks permission automatically. Visit the Spaces you use once so macOS exposes their windows. The flask in the menu bar toggles the panel.
 
 The app scans windows every two seconds. A separate read-only watcher follows local Codex activity for watched conversations, including collapsed rows. It listens for file changes and rechecks every two seconds. New message indicators start after the first reading and clear when you open the row. A running row can show the last recorded event type. Regular ChatGPT rows can indicate a catalog update before the window renders a reply. Window discovery, previews and interactive controls still depend on what Desktop exposes. An update may take longer if the desktop app is busy. Open a row for the last two available messages in chronological order. Long messages expand in place. Select a document to open its window. Pin a chat to keep it visible. Closing a window does not archive history or stop a turn. A verified request may keep a row visible.
 

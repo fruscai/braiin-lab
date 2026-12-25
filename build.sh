@@ -4,11 +4,16 @@ cd "$(dirname "$0")"
 umask 077
 tmp=$(mktemp -d "./.build-lab.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-name="Braiin Lab.app"
+number=$(/usr/bin/plutil -extract CFBundleVersion raw Info.plist)
+case "$number" in ""|*[!0-9]*) echo "Invalid build number" >&2; exit 1;; esac
+display=$(printf 'Braiin Lab %02d' "$number")
+name="$display.app"
 bundle="$tmp/$name"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Info.plist "$bundle/Contents/"
 plist="$bundle/Contents/Info.plist"
+/usr/bin/plutil -replace CFBundleName -string "$display" "$plist"
+/usr/bin/plutil -replace CFBundleDisplayName -string "$display" "$plist"
 if [ -f braiin-wordmark.png ]; then cp braiin-wordmark.png "$bundle/Contents/Resources/"; fi
 if [ -f LocalBundleID.txt ]; then /usr/bin/plutil -replace CFBundleIdentifier -string "$(cat LocalBundleID.txt)" "$plist"; fi
 if [ -f LocalMarks.json ]; then /usr/bin/plutil -insert LocalMarks -json "$(cat LocalMarks.json)" "$plist"; fi
@@ -18,12 +23,12 @@ set -- Windows.swift Replies.swift DesktopActivity.swift Reader.swift DesktopGoa
 # Inspect the compiler's output for this exact source set before replacement.
 # Missing controls or action references stop packaging. Live testing is separate.
 /usr/bin/swiftc -whole-module-optimization -emit-silgen "$@" -o "$tmp/controls.sil"
-for label in resizePanel minimizePanel restorePanel "Compact Size" "Hide Braiin" "Quit Braiin Lab" \
+for label in openAccessibility reloadPanel resizePanel minimizePanel restorePanel "Compact Size" "Hide Braiin" "Quit Braiin Lab" \
   "Check for Updates" Agents Threads Documents "Read full message" "Needs input" openParent \
   "Use six-point framework" "Save & Start" "Pause Goal" "Resume Goal" "Remove Goal" "Open chat" "Close chat window"; do
   grep -Fq "string_literal utf8 \"$label\"" "$tmp/controls.sil" || { echo "Missing control: $label" >&2; exit 1; }
 done
-for action in App.drag App.toggleVisibility App.toggleFold App.compactPanel Feed.setFolded Feed.setLarge \
+for action in Feed.openAccessibility App.drag App.toggleVisibility App.toggleFold App.compactPanel Feed.setFolded Feed.setLarge \
   Feed.respond Feed.toggleGoal Feed.removeGoal Feed.edit Feed.open Feed.closeChat Feed.reload Feed.pin \
   Feed.undo Feed.checkForUpdates Feed.readActivity; do
   grep -Fq "function_ref $action(" "$tmp/controls.sil" || { echo "Missing action: $action" >&2; exit 1; }

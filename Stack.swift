@@ -398,7 +398,7 @@ struct PanelView:View {
             HStack(spacing:0){
                 if let logo {Image(nsImage:logo).resizable().interpolation(.high).frame(width:83,height:37)}
                 else {Text("Braiin").font(.headline)}
-                Text("LAB").font(.system(size:9,weight:.bold)).foregroundStyle(violet).padding(4).background(violet.opacity(0.09),in:Capsule())
+                Text("LAB "+String(feed.appName.split(separator:" ").last ?? "")).font(.system(size:9,weight:.bold)).foregroundStyle(violet).padding(4).background(violet.opacity(0.09),in:Capsule())
                 Spacer(minLength:4)
             }.frame(height:37).overlay(DragArea())
             if !feed.folded {
@@ -410,7 +410,7 @@ struct PanelView:View {
                 HStack(spacing:5){Mark.stack.glyph(14);Text("\(feed.shown.count) "+"watched")}
                     .font(.system(size:11,weight:.medium)).fixedSize().padding(.leading,6)
                 Menu {
-                    Button(feed.reloading ? "Reloading…" : "Reload"){feed.reload()}.disabled(feed.reloading)
+                    Button("Reload"){feed.reload()}
                     if let version=feed.availableVersion {
                         Link("View Braiin "+version+" on GitHub",destination:URL(string:"https://github.com/fruscai/braiin-lab/releases")!)
                     }
@@ -425,15 +425,45 @@ struct PanelView:View {
             }
         }.foregroundStyle(muted).padding(.horizontal,17).padding(.vertical,12)
     }
+    private var accessSetup:some View {
+        VStack(alignment:.leading,spacing:7) {
+            Label("Show all open windows",systemImage:"macwindow.on.rectangle")
+                .font(.system(size:13,weight:.semibold))
+            Text("To see open chats and documents, switch on "+feed.appName+" in Accessibility. Braiin will connect automatically.")
+                .fixedSize(horizontal:false,vertical:true)
+            Button(action:{feed.openAccessibility()}) {
+                Text("Open Accessibility Settings").fontWeight(.semibold)
+                    .frame(maxWidth:.infinity,minHeight:32).foregroundStyle(.white)
+                    .background(violet,in:RoundedRectangle(cornerRadius:9))
+                    .contentShape(Rectangle())
+            }.accessibilityIdentifier("openAccessibility")
+            HStack(spacing:4) {
+                Text("Not listed? Drag this into Settings")
+                Label(feed.appName,systemImage:"app.dashed").fontWeight(.medium)
+                    .foregroundStyle(violet).lineLimit(1).fixedSize()
+                    .onDrag {NSItemProvider(object:Bundle.main.bundleURL as NSURL)}
+                    .accessibilityLabel("Drag "+feed.appName+" into Accessibility")
+            }.font(.system(size:10.5)).foregroundStyle(muted)
+            Button("Show app in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            }.foregroundStyle(violet).accessibilityIdentifier("revealCurrentApp")
+        }.font(.system(size:12)).padding(12).frame(maxWidth:.infinity,alignment:.leading)
+         .background(surface,in:RoundedRectangle(cornerRadius:12))
+         .padding(.horizontal,12).padding(.vertical,8)
+    }
     private var list:some View {
         let snapshot=feed.visible
         return VStack(spacing:0){
-            ForEach(Chat.headings.indices.filter{$0 != 2 || feed.shown.contains(where:{$0.document})},id:\.self){section in
+            if feed.needsAccess {accessSetup}
+            ForEach(Chat.headings.indices.filter{section in
+                feed.needsAccess ? feed.shown.contains(where:{$0.section==section}) :
+                    (section != 2 || feed.shown.contains(where:{$0.document}))
+            },id:\.self){section in
                 HStack {
                     Text(Chat.headings[section])
                     Spacer()
                     if !snapshot.contains(where:{$0.section==section}) {
-                        Text(feed.needsAccess ? "Window access needed" : feed.shown.contains(where:{$0.section==section}) ? "Show more" : "—")
+                        Text(feed.shown.contains(where:{$0.section==section}) ? "Show more" : "—")
                     }
                 }.font(.system(size:10,weight:.medium)).foregroundStyle(muted)
                     .padding(.horizontal,15).padding(.vertical,5)
@@ -443,13 +473,8 @@ struct PanelView:View {
                 }
             }
             if feed.shown.isEmpty {
-                if feed.needsAccess {
-                    VStack(spacing:8){
-                        Text("Allow Braiin in System Settings → Privacy & Security → Accessibility to see open chats.").multilineTextAlignment(.center).foregroundStyle(muted)
-                    }.padding()
-                } else {
-                    Text(feed.note.hasPrefix("Checked") ? "No open or pinned chats" : feed.note).foregroundStyle(muted).padding()
-                }
+                Text(feed.note.hasPrefix("Checked") ? (feed.needsAccess ? "No running or pinned chats" : "No open or pinned chats") : feed.note)
+                    .multilineTextAlignment(.center).foregroundStyle(muted).padding(12)
             }
         }
     }
@@ -473,10 +498,10 @@ struct PanelView:View {
     private var footer:some View {
         HStack(spacing:6){
             Button(action:{feed.reload()}) {
-                Image(systemName:feed.reloading ? "hourglass" : "arrow.clockwise")
-                    .frame(width:20,height:22).contentShape(Rectangle())
-            }.disabled(feed.reloading).accessibilityLabel("Reload").help("Reconnect and check open chats now")
-            if feed.reloadFeedback.isEmpty && feed.updateNotice.isEmpty {Text("Activity")}
+                Label("Reload",systemImage:"arrow.clockwise")
+                    .frame(minHeight:28).contentShape(Rectangle())
+            }.fixedSize().foregroundStyle(violet).accessibilityIdentifier("reloadPanel")
+             .help("Check access and refresh chats")
             Spacer(minLength:1)
             if feed.shown.count>5 {
                 Button(feed.more ? "Less" : "Show more (\(feed.shown.count-5))"){
@@ -493,11 +518,6 @@ struct PanelView:View {
             Spacer(minLength:1)
             if !feed.reloadFeedback.isEmpty {
                 Text(feed.reloadFeedback).foregroundStyle(violet).layoutPriority(1)
-            }
-            else if feed.needsAccess {
-                Button("Window access needed") {
-                    if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
-                }.foregroundStyle(violet).help("Open Accessibility settings")
             }
             else if !feed.updateNotice.isEmpty {Text(feed.updateNotice).foregroundStyle(violet).layoutPriority(1)}
             else if feed.note.hasPrefix("Checked") {Text(feed.note).monospacedDigit()}
