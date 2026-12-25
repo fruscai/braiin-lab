@@ -101,8 +101,19 @@ final class Feed:ObservableObject {
     @Published var recent=[RecentChat]()
     @Published var expanded:String?
     @Published var more=false
-    @Published var folded=false
-    @Published var large=UserDefaults.standard.bool(forKey:"largePanel") {didSet{if !diagnostic {UserDefaults.standard.set(large,forKey:"largePanel")}}}
+    @Published private(set) var folded=false
+    var panelWidth:CGFloat { folded ? 216 : large ? 476 : 356 }
+    var onPanelSizeChange:(()->Void)?
+    func setFolded(_ value:Bool) {
+        folded=value
+        onPanelSizeChange?()
+    }
+    func setLarge(_ value:Bool) {
+        large=value
+        folded=false
+        onPanelSizeChange?()
+    }
+    @Published private(set) var large=UserDefaults.standard.bool(forKey:"largePanel") {didSet{if !diagnostic {UserDefaults.standard.set(large,forKey:"largePanel")}}}
     @Published var note="Connecting…"
     @Published var error=""
     @Published var kept:Set<String> = {
@@ -463,6 +474,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var icon:NSStatusItem!
     var checks=0
     var previousWaits=Set<String>()
+    private var explicitlyHidden=CommandLine.arguments.contains("--start-hidden")
     var anchor:NSPoint?
     private var moving=false
     private var dragGeneration=0
@@ -493,9 +505,17 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
             NSApp.mainMenu=menu
             icon=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
             icon.button?.target=self;icon.button?.action = #selector(toggle)
-            icon.button?.toolTip="Braiin Lab · Show or hide"
+            icon.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
+            icon.button?.toolTip="Braiin Lab · Click to show or hide · Right-click for window controls"
         }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
+        feed.onPanelSizeChange={ [weak self] in
+            guard let self else {return}
+            self.finishDrag()
+            self.host.invalidateIntrinsicContentSize()
+            self.layout()
+            DispatchQueue.main.async { [weak self] in self?.layout() }
+        }
         feed.onChange={ [weak self] in DispatchQueue.main.async {self?.layout()} }
         layout()
         if !diagnostic && !CommandLine.arguments.contains("--start-hidden") {panel.orderFrontRegardless()}
@@ -518,12 +538,46 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func spaceChanged(){DispatchQueue.main.asyncAfter(deadline:.now()+0.25){self.feed.refresh()}}
     @objc func toggle(){
-        if panel.isVisible && panel.isOnActiveSpace {panel.orderOut(nil);return}
-        feed.refresh();layout();panel.orderFrontRegardless()
+        if NSApp.currentEvent?.type == .rightMouseUp,let button=icon.button {
+            let menu=NSMenu()
+            func item(_ name:String,_ action:Selector) {
+                menu.addItem(withTitle:name,action:action,keyEquivalent:"").target=self
+            }
+            item(panel.isVisible ? "Hide Braiin" : "Show Braiin",#selector(toggleVisibility))
+            item(feed.folded ? "Restore" : "Minimize",#selector(toggleFold))
+            item("Compact Size",#selector(compactPanel))
+            menu.addItem(.separator())
+            item("Quit Braiin Lab",#selector(quitLab))
+            menu.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.minY),in:button)
+            return
+        }
+        toggleVisibility()
     }
+    @objc private func toggleVisibility(){
+        if panel.isVisible && panel.isOnActiveSpace {
+            explicitlyHidden=true
+            panel.orderOut(nil)
+            return
+        }
+        explicitlyHidden=false
+        layout();panel.orderFrontRegardless();feed.refresh()
+    }
+    @objc private func toggleFold(){
+        feed.setFolded(!feed.folded)
+        explicitlyHidden=false
+        panel.orderFrontRegardless()
+    }
+    @objc private func compactPanel(){
+        feed.setLarge(false)
+        explicitlyHidden=false
+        panel.orderFrontRegardless()
+    }
+    @objc private func quitLab(){NSApp.terminate(nil)}
     func applicationDidChangeScreenParameters(_ n:Notification){ if host != nil {layout()} }
     func windowDidMove(_ n:Notification){
-        guard !sizing,!moving,!diagnostic,let panel,panel.frame.origin != layoutOrigin else {return}
+        guard !sizing,!diagnostic,let panel else {return}
+        if moving {scheduleDragEnd();return}
+        guard panel.frame.origin != layoutOrigin else {return}
         layoutOrigin=panel.frame.origin
         remember(panel.frame)
     }
@@ -531,24 +585,28 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         anchor=NSPoint(x:frame.maxX,y:frame.maxY)
         UserDefaults.standard.set(NSStringFromPoint(anchor!),forKey:"position")
     }
+    private func finishDrag() {
+        guard moving else {return}
+        dragGeneration+=1
+        layoutOrigin=panel.frame.origin
+        remember(panel.frame)
+        moving=false
+    }
     func drag(_ event:NSEvent){
-        dragGeneration += 1
-        let generation=dragGeneration
         moving=true
         panel.performDrag(with:event)
-        // AppKit may return before mouse-up. Intermediate frames can straddle two displays.
-        func settle() {
-            guard generation==dragGeneration else {return}
-            if NSEvent.pressedMouseButtons & 1 != 0 {
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.05,execute:settle)
-                return
-            }
-            self.layoutOrigin=self.panel.frame.origin
-            self.remember(self.panel.frame)
-            self.moving=false
+        scheduleDragEnd()
+    }
+    private func scheduleDragEnd(){
+        dragGeneration+=1
+        let generation=dragGeneration
+        // Avoid locking panel controls to global button state in other apps.
+        // Further moves still update the saved anchor in windowDidMove.
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.15) { [weak self] in
+            guard let self,self.dragGeneration==generation else {return}
+            self.finishDrag()
             self.layout()
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.10,execute:settle)
     }
     func layout(){
         guard !moving,let primary=NSScreen.screens.first else {return}
@@ -558,7 +616,9 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let newLimit=min(870,frame.height-28)
         if newLimit != limit {limit=newLimit;host.rootView=PanelView(feed:feed,limit:limit)}
         host.layoutSubtreeIfNeeded()
-        let size=host.fittingSize
+        // Collapsing must not depend on the previous expanded content's
+        // fitting size or wait for a background refresh.
+        let size=NSSize(width:feed.panelWidth,height:feed.folded ? 61 : min(limit,host.fittingSize.height))
         let x=min(max(frame.minX,point.x-size.width),frame.maxX-size.width)
         let y=min(max(frame.minY,point.y-size.height),frame.maxY-size.height)
         let dest=NSRect(x:x,y:y,width:size.width,height:size.height)
@@ -570,7 +630,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         }
         let waits=Set(feed.rows.filter{$0.attention}.map{$0.id})
         let attention = !waits.isEmpty
-        if !diagnostic && !waits.subtracting(previousWaits).isEmpty && !panel.isVisible && panel.isOnActiveSpace {
+        if !diagnostic && !explicitlyHidden && !waits.subtracting(previousWaits).isEmpty && !panel.isVisible && panel.isOnActiveSpace {
             panel.orderFrontRegardless()
         }
         previousWaits=waits

@@ -31,3 +31,14 @@ Run `sh verify.sh` from a Git checkout to check the staged file list, common pri
 For live acceptance, use owner-approved existing chats only. Compare the visible title and active turn, move to another Space while leaving that window unminimized, and verify each user-initiated change in the original conversation. A successful Steer must reach the same turn exactly once. A Goal edit must persist with the requested status. Confirm an answered question disappears on both sides. Check that focus and unrelated windows are unchanged.
 
 For an MCPFS catalog, use this file as the canonical source for `project://braiin-lab/README.md` with projection `resources/project/braiin-lab/README.md`. No mount or extra copy is needed.
+
+## Preserve working controls
+
+Click the flask or bell to hide or show the panel. Right-click it for Minimize, Restore, Compact Size and Quit. A hidden panel stays hidden when a request arrives. The menu bar icon still signals a request.
+
+The build checks compiled labels and action references before replacing a copy. This catches removals but cannot prove clicks work. Keep the current app until the candidate passes real checks. Preserve a verified rollback copy before switching.
+
+- From both sizes, minimize, restore and resize again. Check actual window dimensions and that a draft and the selected conversation survive.
+- Drag between displays, switch Spaces and repeat. Hide from the menu bar, verify the panel stays hidden as activity arrives, then show it and test the independent right-click controls.
+- Verify real Agent, Thread and Document rows, pins, parent links, two-message ordering, new activity, reload, opening and closing the intended window.
+- Check Goal editing, play, pause, removal, message delivery and questions only with explicitly authorized real actions. Compare results in the original chat. Check that no unrelated app receives focus or input. Record untested items as pending.

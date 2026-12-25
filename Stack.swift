@@ -41,6 +41,32 @@ private struct DragArea:NSViewRepresentable {
     func updateNSView(_ nsView:NSView,context:Context){}
 }
 
+// Only window controls accept the first click while another app is active.
+private final class WindowControl:NSButton {
+    var performControl:(()->Void)?
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool {true}
+    override var acceptsFirstResponder:Bool {false}
+    @objc func runControl(){performControl?()}
+}
+private struct PanelControl:NSViewRepresentable {
+    let symbol:String,label:String,identifier:String,action:()->Void
+    func makeNSView(context:Context)->WindowControl {
+        let button=WindowControl()
+        button.title="";button.isBordered=false;button.imagePosition = .imageOnly
+        button.setButtonType(.momentaryChange)
+        button.target=button;button.action=#selector(WindowControl.runControl)
+        button.focusRingType = .none
+        return button
+    }
+    func updateNSView(_ button:WindowControl,context:Context) {
+        button.performControl=action
+        button.image=NSImage(systemSymbolName:symbol,accessibilityDescription:label)
+        button.contentTintColor = .secondaryLabelColor
+        button.toolTip=label;button.setAccessibilityLabel(label)
+        button.setAccessibilityIdentifier(identifier)
+    }
+}
+
 private enum Mark {
     case stack,track,cube,dot,job,chat
     var color:Color {
@@ -376,12 +402,11 @@ struct PanelView:View {
                 Spacer(minLength:4)
             }.frame(height:37).overlay(DragArea())
             if !feed.folded {
-                Button(action:{feed.large.toggle();feed.onChange?()}){
-                    Image(systemName:feed.large ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right").frame(width:23,height:26)
-                }.help(feed.large ? "Compact size":"Larger size").accessibilityIdentifier("resizePanel")
-                Button(action:{feed.folded=true;feed.onChange?()}){
-                    Image(systemName:"minus").frame(width:23,height:26)
-                }.help("Minimize").accessibilityIdentifier("minimizePanel")
+                PanelControl(symbol:feed.large ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",
+                    label:feed.large ? "Compact size":"Larger size",identifier:"resizePanel",
+                    action:{feed.setLarge(!feed.large)}).frame(width:26,height:30)
+                PanelControl(symbol:"minus",label:"Minimize",identifier:"minimizePanel",
+                    action:{feed.setFolded(true)}).frame(width:26,height:30)
                 HStack(spacing:5){Mark.stack.glyph(14);Text("\(feed.shown.count) "+"watched")}
                     .font(.system(size:11,weight:.medium)).fixedSize().padding(.leading,6)
                 Menu {
@@ -395,9 +420,8 @@ struct PanelView:View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Braiin Lab menu")
             } else {
                 if feed.shown.contains(where:{$0.attention}) {Image(systemName:"bell.fill").foregroundStyle(warning)} else {Text(String(feed.shown.count)).fixedSize()}
-                Button(action:{feed.folded=false;feed.onChange?();feed.refresh()}){
-                    Image(systemName:"chevron.down").frame(width:19,height:25)
-                }.help("Expand").accessibilityIdentifier("restorePanel")
+                PanelControl(symbol:"chevron.down",label:"Expand",identifier:"restorePanel",
+                    action:{feed.setFolded(false);feed.refresh()}).frame(width:26,height:30)
             }
         }.foregroundStyle(muted).padding(.horizontal,17).padding(.vertical,12)
     }
@@ -510,7 +534,7 @@ struct PanelView:View {
                 footer
             }
         }.font(.system(size:11)).foregroundStyle(ink).buttonStyle(.plain)
-        .frame(width:feed.folded ? 216 : feed.large ? 476:356)
+        .frame(width:feed.panelWidth)
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius:21,style:.continuous))
         .overlay(RoundedRectangle(cornerRadius:21,style:.continuous).strokeBorder(edge,lineWidth:1).allowsHitTesting(false))

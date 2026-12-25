@@ -14,7 +14,22 @@ if [ -f LocalBundleID.txt ]; then /usr/bin/plutil -replace CFBundleIdentifier -s
 if [ -f LocalMarks.json ]; then /usr/bin/plutil -insert LocalMarks -json "$(cat LocalMarks.json)" "$plist"; fi
 if [ -f Threads.txt ]; then /usr/bin/plutil -insert HuddleThreadIDs -string "$(cat Threads.txt)" "$plist"; fi
 if [ -f Tracked.txt ]; then /usr/bin/plutil -insert BraiinTracked -string "$(cat Tracked.txt)" "$plist"; fi
-/usr/bin/swiftc -O Windows.swift Replies.swift DesktopActivity.swift Reader.swift DesktopGoal.swift GoalEditor.swift Stack.swift main.swift -o "$bundle/Contents/MacOS/BraiinLab"
+set -- Windows.swift Replies.swift DesktopActivity.swift Reader.swift DesktopGoal.swift GoalEditor.swift Stack.swift main.swift
+# Inspect the compiler's output for this exact source set before replacement.
+# Missing controls or action references stop packaging. Live testing is separate.
+/usr/bin/swiftc -whole-module-optimization -emit-silgen "$@" -o "$tmp/controls.sil"
+for label in resizePanel minimizePanel restorePanel "Compact Size" "Hide Braiin" "Quit Braiin Lab" \
+  "Check for Updates" Agents Threads Documents "Read full message" "Needs input" openParent \
+  "Use six-point framework" "Save & Start" "Pause Goal" "Resume Goal" "Remove Goal" "Open chat" "Close chat window"; do
+  grep -Fq "string_literal utf8 \"$label\"" "$tmp/controls.sil" || { echo "Missing control: $label" >&2; exit 1; }
+done
+for action in App.drag App.toggleVisibility App.toggleFold App.compactPanel Feed.setFolded Feed.setLarge \
+  Feed.respond Feed.toggleGoal Feed.removeGoal Feed.edit Feed.open Feed.closeChat Feed.reload Feed.pin \
+  Feed.undo Feed.checkForUpdates Feed.readActivity; do
+  grep -Fq "function_ref $action(" "$tmp/controls.sil" || { echo "Missing action: $action" >&2; exit 1; }
+done
+echo "Compiled control and action inventory passed"
+/usr/bin/swiftc -O "$@" -o "$bundle/Contents/MacOS/BraiinLab"
 /usr/bin/codesign --force -s "${BRAIIN_SIGN_IDENTITY:--}" "$bundle"
 /usr/bin/codesign --verify --strict "$bundle"
 if [ -e "$name" ]; then
