@@ -44,7 +44,59 @@ struct Dismissal:Codable {
     }
 }
 
+// Only the public releases endpoint is queried. Never transmit a local
+// revision, send account credentials or accept an arbitrary download URL.
+enum LabUpdates {
+    private struct Release:Decodable {
+        let tag_name:String
+        let draft:Bool,prerelease:Bool
+    }
+    static func available(after current:String) async throws -> String? {
+        let config=URLSessionConfiguration.ephemeral
+        config.httpCookieStorage=nil
+        config.urlCredentialStorage=nil
+        config.timeoutIntervalForResource=10
+        let client=URLSession(configuration:config)
+        defer {client.finishTasksAndInvalidate()}
+        let url=URL(string:"https://api.github.com/repos/fruscai/braiin-lab/releases?per_page=100")!
+        var request=URLRequest(url:url)
+        request.setValue("Braiin-Lab",forHTTPHeaderField:"User-Agent")
+        request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
+        let (data,response)=try await client.data(for:request)
+        guard response.url==url,(response as? HTTPURLResponse)?.statusCode==200 else {throw Failure.disconnected}
+        let entries=try JSONDecoder().decode([Release].self,from:data)
+        let versions=entries.filter{!$0.draft && !$0.prerelease}.compactMap{ release -> String? in
+            let tag=release.tag_name
+            guard tag.range(of:#"^v?[0-9]{1,6}([.][0-9]{1,6}){1,2}$"#,options:.regularExpression) != nil else {return nil}
+            return tag.hasPrefix("v") ? String(tag.dropFirst()):tag
+        }
+        func parts(_ v:String)->[Int] {Array((v.split(separator:".").compactMap{Int($0)}+[0,0]).prefix(3))}
+        guard let latest=versions.max(by:{parts($0).lexicographicallyPrecedes(parts($1))}),
+              parts(current).lexicographicallyPrecedes(parts(latest)) else {return nil}
+        return latest
+    }
+}
+
 final class Feed:ObservableObject {
+    @Published private(set) var updateNotice=""
+    @Published private(set) var availableVersion:String?
+    @Published private(set) var checkingUpdate=false
+    func checkForUpdates() {
+        guard !checkingUpdate,!diagnostic,let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String else {return}
+        checkingUpdate=true
+        updateNotice="Checking for updates…"
+        Task { @MainActor [self] in
+            do {
+                availableVersion=try await LabUpdates.available(after:version)
+                updateNotice=availableVersion.map{"Braiin "+$0+" available"} ?? "No newer release"
+            } catch {updateNotice="Couldn’t check GitHub"}
+            checkingUpdate=false
+            onChange?()
+            let notice=updateNotice
+            try? await Task.sleep(nanoseconds:5_000_000_000)
+            if updateNotice==notice {updateNotice=""}
+        }
+    }
     @Published var rows = [Chat]()
     @Published var recent=[RecentChat]()
     @Published var expanded:String?

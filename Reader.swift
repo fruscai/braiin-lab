@@ -233,7 +233,7 @@ final class Connection {
         }
         try task.run()
         do {
-            _ = try ask(.hello, ["clientInfo":["name":"braiin_lab","version":"0.3"],"capabilities":["experimentalApi":true]])
+            _ = try ask(.hello, ["clientInfo":["name":"braiin_lab","version":"0.4"],"capabilities":["experimentalApi":true]])
             try send(["method":"initialized"])
         } catch { stop(); throw error }
     }

@@ -386,7 +386,10 @@ struct PanelView:View {
                     .font(.system(size:11,weight:.medium)).fixedSize().padding(.leading,6)
                 Menu {
                     Button(feed.reloading ? "Reloading…" : "Reload"){feed.reload()}.disabled(feed.reloading)
-                    Link("Updates on GitHub",destination:URL(string:"https://github.com/fruscai/braiin-lab/releases")!)
+                    if let version=feed.availableVersion {
+                        Link("View Braiin "+version+" on GitHub",destination:URL(string:"https://github.com/fruscai/braiin-lab/releases")!)
+                    }
+                    Button("Check for Updates"){feed.checkForUpdates()}.disabled(feed.checkingUpdate)
                     Button("Quit Braiin Lab"){NSApp.terminate(nil)}
                 } label:{Image(systemName:"ellipsis").frame(width:22,height:28)}
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Braiin Lab menu")
@@ -449,7 +452,7 @@ struct PanelView:View {
                 Image(systemName:feed.reloading ? "hourglass" : "arrow.clockwise")
                     .frame(width:20,height:22).contentShape(Rectangle())
             }.disabled(feed.reloading).accessibilityLabel("Reload").help("Reconnect and check open chats now")
-            if feed.reloadFeedback.isEmpty {Text("Activity")}
+            if feed.reloadFeedback.isEmpty && feed.updateNotice.isEmpty {Text("Activity")}
             Spacer(minLength:1)
             if feed.shown.count>5 {
                 Button(feed.more ? "Less" : "Show more (\(feed.shown.count-5))"){
@@ -472,6 +475,7 @@ struct PanelView:View {
                     if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {NSWorkspace.shared.open(url)}
                 }.foregroundStyle(violet).help("Open Accessibility settings")
             }
+            else if !feed.updateNotice.isEmpty {Text(feed.updateNotice).foregroundStyle(violet).layoutPriority(1)}
             else if feed.note.hasPrefix("Checked") {Text(feed.note).monospacedDigit()}
             else {Text("Connecting…")}
         }.lineLimit(1).foregroundStyle(muted).padding(.horizontal,15).frame(height:36).help(feed.note)
