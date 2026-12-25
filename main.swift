@@ -120,6 +120,7 @@ final class Feed:ObservableObject {
     @Published private(set) var large=UserDefaults.standard.bool(forKey:"largePanel") {didSet{if !diagnostic {UserDefaults.standard.set(large,forKey:"largePanel")}}}
     @Published var note="Connecting…"
     @Published var error=""
+    @Published private(set) var connectionHelp=""
     @Published var kept:Set<String> = {
         let d=UserDefaults.standard
         if let manual=d.stringArray(forKey:"manualPins") {return Set(manual)}
@@ -163,11 +164,9 @@ final class Feed:ObservableObject {
     var busy=false, again=false
     var lastSuccess=Date.distantPast
     var shown:[Chat] {
-        // Without AX, use verified running work. An active turn alone
-        // never sets windowOpen or unlocks window-only actions.
         let result = rows.filter{ r in
             diagnostic || r.windowOpen || r.attention || kept.contains(r.id) ||
-            (needsAccess && !r.isChatGPT && r.live=="Running")
+            (!r.isChatGPT && r.live=="Running")
         }
         return result.sorted { a,b in
             if a.attention != b.attention {return a.attention}
@@ -299,21 +298,34 @@ final class Feed:ObservableObject {
     // existing Codex rows. Only read local history. Never retry a write.
     func readActivity() {
         guard !diagnostic,!readingActivity else {return}
-        let snapshot=rows.filter{!$0.attention && !$0.windowOnly}
-        guard !snapshot.isEmpty else {return}
+        let discover=windowScanFailed || Date().timeIntervalSince(lastSuccess)>3
+        let snapshot=rows.filter{!$0.windowOnly && !$0.activityOnly}
+        guard discover || !snapshot.isEmpty else {return}
+        let pending=snapshot.compactMap{$0.live=="Question" ? $0.question?.key:nil}
         let selected=expanded, generation=lastSuccess
         readingActivity=true
         DispatchQueue.global(qos:.utility).async { [self] in
+            let answered=pending.filter{DesktopActivity()?.questionAnswers($0)?.isEmpty==false}
             var sample=snapshot.filter{!$0.isChatGPT}.map{Chat(id:$0.id,title:$0.title,project:$0.project)}
             let chats=Set(snapshot.filter{$0.isChatGPT}.map{$0.id})
             let catalog=DesktopActivity()?.chatGPT(titles:[],keeping:chats) ?? []
-            DesktopActivity()?.apply(to:&sample,details:Set([selected].compactMap{$0}))
+            let details=Set([selected].compactMap{$0})
+            let running=discover ? (DesktopActivity()?.runningRows(details:details) ?? []):[]
+            DesktopActivity()?.apply(to:&sample,details:details)
             let updates=sample
             DispatchQueue.main.async { [self] in
                 readingActivity=false
                 guard generation==lastSuccess,selected==expanded else {return}
-                var next=rows
-                for i in next.indices where !next[i].attention {
+                var next=rows.filter{!$0.activityOnly}
+                if discover {
+                    if windowScanFailed {
+                        let refreshed=Set(running.map{$0.id})
+                        next.removeAll{refreshed.contains($0.id)}
+                    }
+                    let known=Set(next.map{$0.id})
+                    next+=running.filter{!known.contains($0.id)}
+                }
+                for i in next.indices {
                     if next[i].isChatGPT {
                         if let chat=catalog.first(where:{$0.id==next[i].id}),chat.newest>next[i].newest {
                             next[i].newest=chat.newest
@@ -321,12 +333,16 @@ final class Feed:ObservableObject {
                         }
                         continue
                     }
-                    guard let fresh=updates.first(where:{$0.id==next[i].id}) else {continue}
+                    guard !next[i].activityOnly,let fresh=updates.first(where:{$0.id==next[i].id}) else {continue}
                     guard fresh.observedAt>next[i].observedAt else {continue}
                     next[i].observedAt=fresh.observedAt
                     next[i].messageOrdinal=fresh.messageOrdinal ?? next[i].messageOrdinal
                     next[i].eventLabel=fresh.eventLabel
-                    if let status=fresh.live {
+                    if next[i].live=="Question",let key=next[i].question?.key,answered.contains(key) {
+                        next[i].question=nil
+                        next[i].live=nil
+                    }
+                    if !next[i].attention,let status=fresh.live {
                         next[i].live=status
                         next[i].turnID=fresh.turnID
                         next[i].turn=fresh.turn
@@ -343,9 +359,10 @@ final class Feed:ObservableObject {
         }
     }
     func refresh(){
-        if Date().timeIntervalSince(lastSuccess)>25 && !rows.isEmpty {
-            recent=[];rows=[];note="Data expired · reconnecting";onChange?()
+        if Date().timeIntervalSince(lastSuccess)>25 && rows.contains(where:{!$0.activityOnly}) {
+            recent=[];rows.removeAll{!$0.activityOnly};note="Reconnecting to ChatGPT…";onChange?()
         }
+        if lastSuccess == .distantPast || windowScanFailed {readActivity()}
         guard !busy else {again=true;return}
         let openOnly=checkWindowAccess()
         busy=true
@@ -360,6 +377,10 @@ final class Feed:ObservableObject {
             if manual != nil {reader.reconnect()}
             let result=try? reader.snapshot(selection,keeping:pins,details:requested,windows:openOnly)
             let candidates=reader.recent
+            let windowsUnavailable=reader.windowsUnavailable
+            let desktopOpen=NSRunningApplication.runningApplications(withBundleIdentifier:"com.openai.codex")
+                .contains{$0.bundleURL?.path=="/Applications/ChatGPT.app" && !$0.isTerminated}
+            let hasReader=FileManager.default.isExecutableFile(atPath:Connection.binary)
             DispatchQueue.main.async { [self] in
                 busy=false
                 defer { if again {again=false;refresh()} }
@@ -369,21 +390,30 @@ final class Feed:ObservableObject {
                 }
                 guard let result else {
                     windowScanFailed=true
+                    if !hasReader {
+                        connectionHelp="Install or update ChatGPT in Applications. Braiin will reconnect automatically."
+                    } else if !desktopOpen {
+                        connectionHelp="Open ChatGPT to reconnect. Braiin will keep checking."
+                    } else {
+                        connectionHelp="Braiin is reconnecting. If this continues, check that you’re signed in to ChatGPT, then click Reload."
+                    }
                     recent=[]
-                    if openOnly,Date().timeIntervalSince(lastSuccess)<25 {
+                    if Date().timeIntervalSince(lastSuccess)<25 {
                         // Keep IDs for the independent reader during a transient
                         // failure. Discard controls and any unverified request.
                         var prior=rows
-                        for i in prior.indices {
+                        for i in prior.indices where !prior[i].activityOnly {
                             prior[i].desktopWindow=nil
                             prior[i].menuWindow=nil
                             prior[i].question=nil
                             prior[i].live=nil
+                            prior[i].ownerReady=false
                             prior[i].eventLabel=nil
                         }
                         rows=prior
-                    } else {rows=[]}
-                    note=openOnly ? "Rechecking windows…" : "Reader offline · retrying"
+                    } else {rows.removeAll{!$0.activityOnly}}
+                    note="Reconnecting to ChatGPT…"
+                    readActivity()
                     if let manual {finishReload(manual,"Retrying…")}
                     onChange?();return
                 }
@@ -394,6 +424,8 @@ final class Feed:ObservableObject {
                 }
                 if recent != candidates {recent=candidates}
                 windowScanFailed=false
+                connectionHelp=windowsUnavailable ? "Braiin can’t read open windows yet. Keep ChatGPT open while Braiin reconnects." :
+                    (desktopOpen ? "" : "Open ChatGPT to see live activity. Your pins stay here.")
                 var reconciled=result
                 for i in reconciled.indices where reconciled[i].isChatGPT {
                     if let prior=rows.first(where:{$0.id==reconciled[i].id}),prior.newest>reconciled[i].newest {
@@ -416,7 +448,7 @@ final class Feed:ObservableObject {
                 }
                 publish(reconciled)
                 lastSuccess=Date()
-                note="Checked " + lastSuccess.formatted(date:.omitted,time:.standard)
+                note=windowsUnavailable ? "Rechecking windows…" : "Checked " + lastSuccess.formatted(date:.omitted,time:.standard)
                 if !diagnostic {
                     let n=hidden.count
                     hidden.removeAll{ d in result.contains{r in r.id==d.id && d.returned(r)} }
@@ -424,7 +456,7 @@ final class Feed:ObservableObject {
                 }
                 if let id=expanded,!shown.contains(where:{$0.id==id}) {expanded=nil}
                 if shown.count<=5 {more=false}
-                if let manual {finishReload(manual,"Updated · "+String(shown.count)+" watched")}
+                if let manual {finishReload(manual,windowsUnavailable ? note : "Updated · "+String(shown.count)+" watched")}
                 onChange?()
             }
         }
@@ -432,7 +464,7 @@ final class Feed:ObservableObject {
     @Published var saving=false
     private var unsaved=[String:GoalChange]()
     func edit(_ row:Chat) {
-        guard !row.isChatGPT,!saving,!diagnostic else {return}
+        guard !row.isChatGPT,!row.activityOnly,!saving,!diagnostic else {return}
         let draft=unsaved[row.id]
         let same=draft?.row.rawGoal==row.rawGoal && draft?.row.goalCreated==row.goalCreated
         guard let edit=GoalChange.review(row,draft:same ? draft?.text : nil) else {return}
@@ -484,7 +516,7 @@ final class Feed:ObservableObject {
                 case .draft:self.error="There’s already a draft in the chat. Your message is still here."
                 case .notRunning:self.error="Steer is available while Codex is working."
                 case .noInput:self.error="The chat didn’t accept the text. Your draft is still here."
-                case .check:self.error="Check the original chat before trying again."
+                case .check:self.error=choice ? "Answer unconfirmed. Check the question in Codex." : "Check the original chat before trying again."
                 }
                 self.refresh();self.onChange?()
             }

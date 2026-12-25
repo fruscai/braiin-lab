@@ -12,13 +12,36 @@ extension Chat {
 
 enum SixPointGoal {
     static let fields=["outcome","verification_layer","conditions","boundaries","stop_conditions","systematic_stepwise_procedure"]
+    static func normalized(_ input:String)->String {
+        let trimmed=input.trimmingCharacters(in:.whitespacesAndNewlines)
+        let command=trimmed.prefix(5).lowercased()=="/goal" && trimmed.dropFirst(5).first?.isWhitespace==true
+        let body=command ? String(trimmed.dropFirst(5)).trimmingCharacters(in:.whitespacesAndNewlines):trimmed
+        guard body.hasPrefix("{") else {return command ? body:input}
+        let json=editableGoal(body)
+        guard (try? JSONSerialization.jsonObject(with:Data(json.utf8))) is Object else {return body}
+        guard json.unicodeScalars.count>4000 else {return json}
+        var result="",quoted=false,escaped=false
+        for scalar in json.unicodeScalars {
+            if !quoted && CharacterSet.whitespacesAndNewlines.contains(scalar) {continue}
+            result.unicodeScalars.append(scalar)
+            if escaped {escaped=false}
+            else if scalar=="\\" {escaped=true}
+            else if scalar=="\"" {quoted.toggle()}
+        }
+        return result
+    }
+    static func outcome(_ value:String)->String? {
+        guard let parsed=try? JSONSerialization.jsonObject(with:Data(value.utf8)) as? Object,
+              fields.allSatisfy({parsed[$0] != nil}) else {return nil}
+        return parsed["outcome"] as? String
+    }
     static func draft(_ input:String, existing:String) throws -> String {
-        let prompt=input.trimmingCharacters(in:.whitespacesAndNewlines)
+        let prompt=normalized(input).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !prompt.isEmpty else {throw Failure.invalid}
         if prompt.hasPrefix("{") || prompt.hasPrefix("[") {
             guard let supplied=try JSONSerialization.jsonObject(with:Data(prompt.utf8)) as? Object,
                   fields.allSatisfy({supplied[$0] != nil}) else {throw Failure.invalid}
-            return input
+            return prompt
         }
         var obj:Object=[
             "verification_layer":"Check the requested outcome against real evidence and report any gaps.",
@@ -38,15 +61,32 @@ enum SixPointGoal {
             return String(decoding:data,as:UTF8.self)
         }
         let lines=try keys.map{ key in try "  "+encode(key)+": "+encode(obj[key] as Any)}
-        return "{\n"+lines.joined(separator:",\n")+"\n}"
+        return normalized("{\n"+lines.joined(separator:",\n")+"\n}")
+    }
+}
+
+struct GoalDraft {
+    let saved:String
+    private let initial:String
+    private let originalWording:String?
+    var wording:String {originalWording ?? initial}
+    var structured:Bool {originalWording != nil}
+    init(current:String,draft:String?) {
+        saved=editableGoal(current)
+        initial=draft.map(SixPointGoal.normalized) ?? saved
+        originalWording=SixPointGoal.outcome(initial)
+    }
+    func output(_ text:String,framework:Bool)->String? {
+        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return nil}
+        if framework,originalWording==text {return initial}
+        return framework ? try? SixPointGoal.draft(text,existing:saved):SixPointGoal.normalized(text)
     }
 }
 
 private final class GoalWindow:NSPanel,NSWindowDelegate,NSTextViewDelegate {
     var result:GoalChange?
     private let row:Chat
-    private let saved:String
-    private let originalWording:String?
+    private let model:GoalDraft
     private var wording:String
     private let editor=NSTextView()
     private let mode=NSSegmentedControl(labels:["My text","Six points"],trackingMode:.selectOne,target:nil,action:nil)
@@ -56,18 +96,12 @@ private final class GoalWindow:NSPanel,NSWindowDelegate,NSTextViewDelegate {
     private var preview=false
     private var updating=false
     private var output:String? {
-        let text=preview ? wording:editor.string
-        guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return nil}
-        if framework.state == .on,originalWording==text {return saved}
-        return framework.state == .on ? try? SixPointGoal.draft(text,existing:saved):text
+        model.output(preview ? wording:editor.string,framework:framework.state == .on)
     }
     init(row:Chat,draft:String?) {
         self.row=row
-        saved=editableGoal(row.rawGoal)
-        let base=draft ?? saved
-        let parsed=(try? JSONSerialization.jsonObject(with:Data(base.utf8))) as? Object
-        originalWording = draft==nil && SixPointGoal.fields.allSatisfy({parsed?[$0] != nil}) ? parsed?["outcome"] as? String:nil
-        wording=parsed?["outcome"] as? String ?? base
+        model=GoalDraft(current:row.rawGoal,draft:draft)
+        wording=model.wording
         super.init(contentRect:NSRect(x:0,y:0,width:680,height:505),styleMask:[.nonactivatingPanel,.titled,.closable,.resizable],backing:.buffered,defer:false)
         title="Edit Goal";level = .floating;delegate=self;isReleasedWhenClosed=false
         appearance=NSAppearance(named:.aqua);sharingType = .none;backgroundColor = .white
@@ -81,7 +115,7 @@ private final class GoalWindow:NSPanel,NSWindowDelegate,NSTextViewDelegate {
         heading.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         let header=NSStackView(views:[image,heading,NSView()])
         header.spacing=14
-        framework.state=UserDefaults.standard.object(forKey:"sixPoint") as? Bool == false ? .off:.on
+        framework.state = !model.structured && UserDefaults.standard.object(forKey:"sixPoint") as? Bool == false ? .off:.on
         framework.target=self;framework.action=#selector(toggle)
         mode.target=self;mode.action=#selector(changeGoalView);mode.selectedSegment=0;mode.isHidden=framework.state == .off
         let bar=NSStackView(views:[framework,NSView(),mode])
@@ -122,7 +156,7 @@ private final class GoalWindow:NSPanel,NSWindowDelegate,NSTextViewDelegate {
     }
     private func validateText(){
         let value=output,count=value?.unicodeScalars.count ?? 0
-        let unchanged=value==saved
+        let unchanged=value==model.saved
         let resume=unchanged && ["paused","blocked","complete"].contains(row.rawState)
         saveButton.title=resume ? "Resume Goal":"Save & Start"
         saveButton.isEnabled=value != nil && (resume || (!unchanged && count<=4000))

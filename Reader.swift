@@ -43,15 +43,16 @@ func hasChatControls(_ window:AXUIElement)->Bool {
 // Only an interactive question form in the main region of the exact
 // conversation is evidence. Never read answers, message text or sidebar badges.
 func pendingQuestion(_ window:AXUIElement,title:String)->LiveQuestion? {
-    var stack=[(window,false)]
+    var stack=[(window,false,false)]
     let until=ProcessInfo.processInfo.systemUptime+0.38
-    while let (node,inMain)=stack.popLast(), ProcessInfo.processInfo.systemUptime<until {
+    while let (node,inWeb,inMain)=stack.popLast(), ProcessInfo.processInfo.systemUptime<until {
         let role=ax(node,"AXRole") as? String ?? ""
         guard ["AXWindow","AXGroup","AXWebArea","AXScrollArea","AXSplitGroup"].contains(role) else {continue}
-        if role=="AXWebArea" && ax(node,"AXTitle") as? String != title {continue}
+        if role=="AXWebArea" && (inWeb || ax(node,"AXTitle") as? String != title) {continue}
+        let web=inWeb || role=="AXWebArea"
         let sub=ax(node,"AXSubrole") as? String ?? ""
-        if ["AXLandmarkNavigation","AXLandmarkComplementary","AXLandmarkBanner"].contains(sub) {continue}
-        let main=inMain || sub=="AXLandmarkMain"
+        if ["AXLandmarkNavigation","AXLandmarkComplementary","AXLandmarkBanner","AXTabPanel"].contains(sub) {continue}
+        let main=web && (inMain || sub=="AXLandmarkMain")
         let kids=children(node)
         if main && kids.count>=5 && kids.count<=32 {
             var buttons=Set<String>(),field=false,question=false,enabledSkip=false
@@ -88,7 +89,7 @@ func pendingQuestion(_ window:AXUIElement,title:String)->LiveQuestion? {
                 return LiveQuestion(node,fragments.joined(separator:" "))
             }
         }
-        stack+=kids.map{($0,main)}
+        stack+=kids.map{($0,web,main)}
     }
     return nil
 }
@@ -233,7 +234,7 @@ final class Connection {
         }
         try task.run()
         do {
-            _ = try ask(.hello, ["clientInfo":["name":"braiin_lab","version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.2"],"capabilities":["experimentalApi":true]])
+            _ = try ask(.hello, ["clientInfo":["name":"braiin_lab","version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.4.5"],"capabilities":["experimentalApi":true]])
             try send(["method":"initialized"])
         } catch { stop(); throw error }
     }
@@ -289,7 +290,7 @@ final class Connection {
         guard !row.isChatGPT,row.parent==nil,!row.attention,row.live=="Running",
               row.turn=="inProgress",!row.turnID.isEmpty else{return false}
         let meta=try metadata(row.id)
-        guard meta["name"] as? String==row.title,let status=meta["status"] as? Object,
+        guard meta["name"] as? String==row.title,meta["canAcceptDirectInput"] as? Bool != false,let status=meta["status"] as? Object,
               status["type"] as? String=="active",let flags=status["activeFlags"] as? [String],flags.isEmpty else{return false}
         let page=try ask(.turns,["threadId":row.id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"])
         guard let turn=(page["data"] as? [Object])?.first else{return false}
@@ -436,13 +437,29 @@ struct Chat: Identifiable {
     var newest:Double = 0
     var historyRead = false
     var completedTurn = false
+    var ownerReady=false
+    var activityOnly=false
+    static func goalLabel(_ state:String)->String {
+        switch state {
+        case "active":return "Active"
+        case "complete":return "Complete"
+        case "paused":return "Paused"
+        case "blocked":return "Blocked"
+        case "budgetLimited","budget_limited":return "Budget limit"
+        case "usageLimited","usage_limited":return "Usage limit"
+        default:return "Unknown"
+        }
+    }
     var sidebarInputReported=false
     var attention:Bool { live?.contains("Approval") == true || live?.contains("Question") == true }
     var link:URL { URL(string:"codex://threads/" + id)! }
 }
 
 func editableGoal(_ raw:String)->String {
-    raw.replacingOccurrences(of:"&amp;#x20;",with:" ").replacingOccurrences(of:"&#x20;",with:" ").replacingOccurrences(of:"\\\n",with:"\n")
+    guard raw.contains("\\\n") || raw.contains("&#x20;") || raw.contains("&amp;#x20;") else {return raw}
+    if (try? JSONSerialization.jsonObject(with:Data(raw.utf8))) is Object {return raw}
+    return raw.replacingOccurrences(of:"\\\n",with:"\n")
+        .replacingOccurrences(of:"(?m)^(&amp;#x20;|&#x20;)",with:" ",options:.regularExpression)
 }
 func summary(_ raw:String) -> String {
     let clean=editableGoal(raw)
@@ -454,13 +471,19 @@ func summary(_ raw:String) -> String {
     return value.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
 }
 
+func questionReplies(_ raw:String)->[Object]? {
+    let start="<send_user_message_question_reply>",end="</send_user_message_question_reply>"
+    let text=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard text.hasPrefix(start),text.hasSuffix(end) else {return nil}
+    let payload=text.dropFirst(start.count).dropLast(end.count)
+    return try? JSONSerialization.jsonObject(with:Data(payload.utf8)) as? [Object]
+}
+
 // Only public messages, in their saved order. Never turn a historical
 // question into a pending request or rank a sentence by keywords.
 func messageExcerpt(_ raw:String, user:Bool)->String? {
     var body=raw
-    if user,raw.hasPrefix("<send_user_message_question_reply>"),
-       let a=raw.firstIndex(of:"["),let b=raw.lastIndex(of:"]"),a<b,
-       let replies=try? JSONSerialization.jsonObject(with:Data(raw[a...b].utf8)) as? [Object] {
+    if user,let replies=questionReplies(raw) {
         body=replies.compactMap{$0["answer"] as? String}.joined(separator:"\n")
     }
     if user,let header=raw.range(of:"## My request:") {body=String(raw[header.upperBound...])}
@@ -507,6 +530,7 @@ final class Reader {
         return prior
     }
     private(set) var recent=[RecentChat]()
+    private(set) var windowsUnavailable=false
     // Called only from the serial read queue. The Desktop owner and writer are separate.
     func reconnect() {
         saved=nil
@@ -592,6 +616,7 @@ final class Reader {
     func snapshot(_ selection:[String]?, keeping:Set<String>, details:Set<String>, windows:Bool=false) throws -> [Chat] {
         do {
             recent=[]
+            windowsUnavailable=false
             openChildren=[]
             if saved == nil { saved = try Connection() }
             guard let c = saved else { throw Failure.disconnected }
@@ -603,7 +628,11 @@ final class Reader {
             if let selection {
                 records = selection.compactMap { try? c.metadata($0) }
             } else {
-                let available=windows ? try inventory.read() : []
+                var available=[DesktopWindow]()
+                if windows {
+                    do {available=try inventory.read()}
+                    catch {windowsUnavailable=true}
+                }
                 let open=available.filter{ax($0.1,"AXMinimized") as? Bool==false}
                 observedWindows=open
                 let titles=Set(open.map{$0.0})
@@ -658,7 +687,7 @@ final class Reader {
             }
             // Use a named window only for navigation until its editor or
             // conversation can be inspected. Never infer a Goal or request.
-            if windows && selection==nil {
+            if windows && !windowsUnavailable && selection==nil {
                 let known=Set(observedWindows.map{ title,_,_ in
                     title.hasSuffix(" - ChatGPT") ? String(title.dropLast(" - ChatGPT".count)):title
                 })
@@ -716,6 +745,8 @@ final class Reader {
                     switch s["type"] as? String {
                     case "active":
                         guard let flags = s["activeFlags"] as? [String] else { continue }
+                        rows[i].ownerReady=flags.isEmpty && t["canAcceptDirectInput"] as? Bool != false &&
+                            rows[i].turn=="inProgress" && !rows[i].turnID.isEmpty
                         var waits = [String]()
                         if flags.contains("waitingOnApproval") { waits.append("Approval") }
                         if flags.contains("waitingOnUserInput") { waits.append("Question") }
@@ -735,7 +766,13 @@ final class Reader {
                 let unique=observedWindows.filter{$0.0==title}
                 if unique.count==1 {rows[i].desktopWindow=unique[0].1}
                 for (name,window,_) in observedWindows where name==title {
-                    guard let prompt=pendingQuestion(window,title:title) else {continue}
+                    guard var prompt=pendingQuestion(window,title:title) else {continue}
+                    if unique.count==1,let key=DesktopActivity()?.questionKey(thread:rows[i].id,title:prompt.text,choices:prompt.choices),
+                       let answers=DesktopActivity()?.questionAnswers(key) {
+                        guard answers.isEmpty else {continue}
+                        if rows[i].parent==nil {prompt.key=key}
+                    }
+                    if rows[i].live?.contains("Approval")==true {continue}
                     rows[i].live="Question"
                     if unique.count==1 {rows[i].question=prompt}
                     break
@@ -764,8 +801,7 @@ final class Reader {
         if response["goal"] is NSNull { row.goal = "None" }
         if let g = response["goal"] as? Object, g["threadId"] as? String == id,
            let state = g["status"] as? String, let raw = g["objective"] as? String {
-            row.goal = ["active":"Active","complete":"Complete","blocked":"Blocked","paused":"Paused",
-                        "usageLimited":"Usage limit","budgetLimited":"Budget limit"][state] ?? "Unknown"
+            row.goal=Chat.goalLabel(state)
             row.goalCreated=g["createdAt"] as? Int;row.rawGoal=raw;row.rawState=state;row.budget=g["tokenBudget"] as? Int
             row.objective = summary(raw)
         }

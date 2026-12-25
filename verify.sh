@@ -22,12 +22,32 @@ fi
 echo "Source allowlist and pattern scan passed"
 /usr/bin/swiftc -D BRAIIN_PANEL_CHECK *.swift -o "$tmp/size-check"
 "$tmp/size-check" --check
-sh build.sh
+BRAIIN_SKIP_INDEX=1 sh build.sh
 number=$(/usr/bin/plutil -extract CFBundleVersion raw Info.plist)
 bundle=$(printf 'Braiin Lab %02d.app' "$number")
-test "$(/usr/bin/plutil -extract CFBundleDisplayName raw "$bundle/Contents/Info.plist").app" = "$bundle"
-/usr/bin/plutil -lint "$bundle/Contents/Info.plist"
+plist="$bundle/Contents/Info.plist"
+/usr/bin/plutil -lint "$plist"
+for key in CFBundleName CFBundleDisplayName; do
+  test "$(/usr/bin/plutil -extract "$key" raw "$plist").app" = "$bundle"
+done
+test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" = "app.braiin.lab"
+test "$(/usr/bin/plutil -extract CFBundleExecutable raw "$plist")" = "BraiinLab"
+for key in LocalMarks BraiinTracked HuddleThreadIDs; do
+  if /usr/bin/plutil -type "$key" "$plist" >/dev/null 2>&1; then
+    echo "Private setting in public build: $key" >&2
+    exit 1
+  fi
+done
+/usr/bin/plutil -convert xml1 -o "$tmp/source.plist" Info.plist
+/usr/bin/plutil -convert xml1 -o "$tmp/public.plist" "$plist"
+cmp "$tmp/source.plist" "$tmp/public.plist"
+(
+  cd "$bundle"
+  find . ! -type d -print > "$tmp/files"
+  LC_ALL=C sort "$tmp/files" > "$tmp/contents"
+  printf '%s\n' ./Contents/Info.plist ./Contents/MacOS/BraiinLab ./Contents/_CodeSignature/CodeResources | cmp - "$tmp/contents"
+  test -z "$(find . -type l -print)"
+)
 /usr/bin/codesign --verify --deep --strict "$bundle"
 test -x "$bundle/Contents/MacOS/BraiinLab"
-if /usr/bin/plutil -extract LocalMarks json -o - "$bundle/Contents/Info.plist" >/dev/null 2>&1; then exit 1; fi
 echo "Clean bundle verification passed"

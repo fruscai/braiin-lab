@@ -58,3 +58,20 @@ else
   mv "$bundle" "$name"
 fi
 echo "Built and verified $name"
+if [ "${BRAIIN_SKIP_INDEX:-0}" != 1 ]; then
+  app="$(pwd -P)/$name"
+  registry=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  if [ -x "$registry" ]; then "$registry" "$app" || echo "App registration unavailable" >&2; fi
+  /usr/bin/mdimport -i "$app" || echo "Spotlight import unavailable" >&2
+  attempt=0
+  while [ "$attempt" -lt 75 ]; do
+    if /usr/bin/mdfind "kMDItemDisplayName == '$display'cd && kMDItemContentType == 'com.apple.application-bundle'" | grep -Fxq "$app"; then
+      echo "Spotlight found $display"
+      exit 0
+    fi
+    attempt=$((attempt+1))
+    if [ "$attempt" -eq 12 ]; then /usr/bin/mdimport -i "$app" || true; fi
+    sleep 1
+  done
+  echo "Spotlight has not indexed $display yet." >&2
+fi

@@ -1,6 +1,14 @@
 import AppKit
 import SQLite3
 
+struct QuestionKey:Equatable {
+    let thread:String,call:String,index:Int,ordinal:Int64,title:String
+}
+
+struct QuestionAnswer:Equatable {
+    let ordinal:Int64,text:String
+}
+
 // Optional local Desktop metadata. No transcript columns, writes or cached status.
 final class DesktopActivity {
     private var db:OpaquePointer?
@@ -50,6 +58,58 @@ final class DesktopActivity {
             if let p=sqlite3_column_text(s,0) {ids.insert(String(cString:p))}
         }
         return ids
+    }
+    func runningRows(details:Set<String>)->[Chat] {
+        guard let launched=NSRunningApplication.runningApplications(withBundleIdentifier:"com.openai.codex")
+            .first(where:{$0.bundleURL?.path=="/Applications/ChatGPT.app" && !$0.isTerminated})?.launchDate else {return []}
+        let uri=home.appendingPathComponent(".codex/sqlite/codex.db").absoluteString+"?mode=ro"
+        guard query("ATTACH DATABASE ? AS catalog",[uri],{_ in}) else {return []}
+        let sql="""
+        WITH current AS (
+          SELECT * FROM catalog.active_chat_turns
+          WHERE profile=? AND observed_at_ms>=CAST(? AS INTEGER)
+        )
+        SELECT t.id,t.name,t.updated_at
+        FROM current a JOIN threads t ON t.id=a.thread_id
+          AND a.account_id=t.creator_account_id AND a.user_id=t.creator_user_id
+        JOIN catalog.local_thread_catalog c ON c.thread_id=t.id
+          AND c.host_id=(SELECT min(host_id) FROM catalog.local_thread_catalog_hosts
+                         WHERE host_kind='local' HAVING count(*)=1)
+        WHERE t.archived=0 AND t.source='vscode' AND t.attached_thread_parent_id IS NULL
+          AND t.originator IN ('Codex Desktop','codex_work_desktop')
+          AND length(t.name)>0 AND t.name=c.display_title
+          AND c.missing_candidate=0 AND c.pending_observed_title=0
+          AND NOT EXISTS (SELECT 1 FROM current b
+            WHERE b.user_id<>a.user_id OR b.account_id<>a.account_id)
+        """
+        let profile=home.appendingPathComponent("Library/Application Support/Codex").path
+        var rows=[Chat]()
+        guard query(sql,[profile,String(Int64(launched.timeIntervalSince1970*1000))],{s in
+            guard let id=sqlite3_column_text(s,0),let title=sqlite3_column_text(s,1),
+                  UUID(uuidString:String(cString:id)) != nil else {return}
+            var row=Chat(id:String(cString:id),title:String(cString:title),project:"")
+            row.updated=Int(sqlite3_column_int64(s,2))
+            row.activityOnly=true
+            rows.append(row)
+        }),!rows.isEmpty else {return []}
+        apply(to:&rows,details:details)
+        rows.removeAll{$0.live != "Running" || $0.turnID.isEmpty}
+        let goals=home.appendingPathComponent(".codex/goals_1.sqlite").absoluteString+"?mode=ro"
+        if !rows.isEmpty,query("ATTACH DATABASE ? AS goals",[goals],{_ in}) {
+            for i in rows.indices {
+                let id=rows[i].id
+                var label="None",outcome=""
+                if query("SELECT status,CASE WHEN ?='1' THEN objective END FROM goals.thread_goals WHERE thread_id=?",
+                         [details.contains(id) ? "1":"0",id],{s in
+                    if let state=sqlite3_column_text(s,0) {label=Chat.goalLabel(String(cString:state))}
+                    if let raw=sqlite3_column_text(s,1) {outcome=summary(String(cString:raw))}
+                }) {
+                    rows[i].goal=label
+                    rows[i].objective=outcome
+                }
+            }
+        }
+        return rows
     }
     // Empty companion windows inherit a parent's name and even its preview.
     // Only a saved child with its own user input is a separate conversation.
@@ -152,6 +212,57 @@ final class DesktopActivity {
             if sqlite3_column_type(s,0) != SQLITE_NULL {result=sqlite3_column_int64(s,0)}
         }) else{return nil}
         return result
+    }
+
+    func questionKey(thread:String,title:String,choices:[String])->QuestionKey? {
+        guard !title.isEmpty,!choices.isEmpty else {return nil}
+        let uri=home.appendingPathComponent(".codex/thread_history_1.sqlite").absoluteString+"?mode=ro"
+        guard query("ATTACH DATABASE ? AS questions",[uri],{_ in}) else {return nil}
+        let sql="""
+        SELECT item_id,rollout_ordinal,json_extract(item_json,'$.questions[0].title'),
+               json_extract(item_json,'$.questions[0].options'),json_array_length(item_json,'$.questions')
+        FROM questions.thread_items
+        WHERE thread_id=? AND item_type='agentMessage'
+          AND json_extract(item_json,'$.delivery')='async'
+          AND json_array_length(item_json,'$.questions')>0
+        ORDER BY rollout_ordinal DESC LIMIT 1
+        """
+        var match:QuestionKey?
+        func words(_ s:String)->String {s.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")}
+        guard query(sql,[thread],{s in
+            guard sqlite3_column_int(s,4)==1,let key=sqlite3_column_text(s,0),let text=sqlite3_column_text(s,2),
+                  let options=sqlite3_column_text(s,3),words(String(cString:text))==words(title),
+                  let labels=try? JSONDecoder().decode([String].self,from:Data(String(cString:options).utf8)),
+                  labels==choices else {return}
+            match=QuestionKey(thread:thread,call:String(cString:key),index:0,
+                              ordinal:sqlite3_column_int64(s,1),title:String(cString:text))
+        }) else {return nil}
+        return match
+    }
+
+    func questionAnswers(_ key:QuestionKey)->[QuestionAnswer]? {
+        let uri=home.appendingPathComponent(".codex/thread_history_1.sqlite").absoluteString+"?mode=ro"
+        guard query("ATTACH DATABASE ? AS answers",[uri],{_ in}) else {return nil}
+        let sql="""
+        SELECT rollout_ordinal,json_extract(item_json,'$.content[0].text')
+        FROM answers.thread_items
+        WHERE thread_id=? AND rollout_ordinal>CAST(? AS INTEGER) AND item_type='userMessage'
+          AND instr(json_extract(item_json,'$.content[0].text'),?)>0
+        """
+        var answers=[QuestionAnswer]()
+        guard query(sql,[key.thread,String(key.ordinal),key.call],{s in
+            guard let raw=sqlite3_column_text(s,1),
+                  let replies=questionReplies(String(cString:raw)) else {return}
+            for reply in replies {
+                guard let encoded=reply["questionItemId"] as? String,
+                      let fields=try? JSONSerialization.jsonObject(with:Data(encoded.utf8)) as? [Any],
+                      fields.count==3,fields[0] as? String=="request_user_input_async",
+                      fields[1] as? String==key.call,fields[2] as? Int==key.index,
+                      reply["question"] as? String==key.title,let text=reply["answer"] as? String else {continue}
+                answers.append(QuestionAnswer(ordinal:sqlite3_column_int64(s,0),text:text))
+            }
+        }) else {return nil}
+        return answers
     }
 
     // One ordered query across both speakers, with a stable tie-breaker.

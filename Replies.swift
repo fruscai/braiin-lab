@@ -12,6 +12,7 @@ struct LiveQuestion {
     let node:AXUIElement
     let text:String
     let choices:[String]
+    var key:QuestionKey?
     init(_ group:AXUIElement,_ text:String) {
         self.node=group;self.text=text
         let radios=children(group).filter{role($0)=="AXRadioGroup"}.flatMap(children)
@@ -47,7 +48,12 @@ enum DesktopReply {
     // An option is a radio control, not text to paste into the custom answer.
     // Bind both selection and submission to the same question and window.
     private static func answer(_ text:String,row:Chat,window:AXUIElement,reader:Reader)->ReplyResult {
-        guard let expected=row.question,expected.choices.contains(text),row.live=="Question" else{return .changed}
+        guard let expected=row.question,expected.choices.contains(text),row.live=="Question",
+              let key=expected.key,key.thread==row.id else{return .changed}
+        func stillOpen()->Bool {
+            DesktopActivity()?.questionKey(thread:row.id,title:expected.text,choices:expected.choices)==key &&
+                DesktopActivity()?.questionAnswers(key)?.isEmpty==true
+        }
         func controlsForQuestion()->(radio:AXUIElement,send:AXUIElement)? {
             guard WindowInventory.title(window)==row.title,
                   let form=pendingQuestion(window,title:row.title),CFEqual(form.node,expected.node),
@@ -63,7 +69,7 @@ enum DesktopReply {
         func selected(_ radio:AXUIElement)->Bool {
             (ax(radio,"AXValue") as? NSNumber)?.boolValue==true || ax(radio,"AXSelected") as? Bool==true
         }
-        guard let controls=controlsForQuestion() else{return .changed}
+        guard let controls=controlsForQuestion(),stillOpen() else{return .changed}
         if !selected(controls.radio) {
             guard desktopPress(controls.radio,window,validate:{
                 controlsForQuestion().map{CFEqual($0.radio,controls.radio)} ?? false
@@ -75,13 +81,12 @@ enum DesktopReply {
             guard selected(current.radio),enabled(current.send) else{continue}
             guard reader.verifiedWindow(row) != nil,desktopPress(current.send,window,validate:{
                 guard let checked=controlsForQuestion() else{return false}
-                return CFEqual(checked.send,current.send) && selected(checked.radio) && enabled(checked.send)
+                return CFEqual(checked.send,current.send) && selected(checked.radio) && enabled(checked.send) && stillOpen()
             }) else{return .needsChat}
-            for _ in 0..<15 {
-                Thread.sleep(forTimeInterval:0.12)
-                var value:CFTypeRef?
-                if AXUIElementCopyAttributeValue(expected.node,"AXRole" as CFString,&value) == .invalidUIElement,
-                   WindowInventory.title(window)==row.title,pendingQuestion(window,title:row.title)==nil {return .submitted}
+            for _ in 0..<24 {
+                Thread.sleep(forTimeInterval:0.15)
+                guard let answers=DesktopActivity()?.questionAnswers(key),!answers.isEmpty else {continue}
+                return answers.count==1 && answers[0].text==text ? .submitted:.check
             }
             return .check
         }
@@ -148,6 +153,11 @@ enum DesktopReply {
                   controls(current).contains(where:{CFEqual($0,candidates[0]) && title($0)==action && enabled($0)}) else {return .check}
             let baseline=steer ? DesktopActivity()?.messageOrdinal(row):nil
             if steer && (baseline==nil || !currentTurn()) {return .changed}
+            func words(_ s:String)->String {s.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")}
+            func containsReply(_ messages:[SavedStep])->Bool {
+                messages.contains{$0.speaker=="You" && words($0.fullText)==words(text)}
+            }
+            let prior=steer ? [] : visibleMessages(window,title:row.title)
             // Exactly one press. Do not click screen coordinates for a control
             // that can turn into Stop between observation and delivery.
             guard desktopPress(candidates[0],window,validate:{
@@ -159,7 +169,9 @@ enum DesktopReply {
                 if let baseline {
                     if let ordinal=DesktopActivity()?.messageOrdinal(row,text:text),ordinal>baseline {return .submitted}
                 } else if WindowInventory.title(window)==row.title,fieldValue(field)=="" {
-                    return .submitted
+                    guard !prior.isEmpty,!containsReply(prior) else {return .check}
+                    let latest=visibleMessages(window,title:row.title)
+                    if containsReply(latest),reader.verifiedWindow(row) != nil {return .submitted}
                 }
             }
             return .check

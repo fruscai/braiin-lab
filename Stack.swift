@@ -323,7 +323,7 @@ private struct ThreadLine:View {
                 }
                 Text(feed.saving ? "Saving…" : row.goal=="None" ? row.statusDescription : row.stateLabel).foregroundStyle(muted).lineLimit(2).fixedSize(horizontal:false,vertical:true)
                 Spacer()
-                if !row.isChatGPT && !["Unknown","Unavailable"].contains(row.goal) {
+                if !row.isChatGPT && !row.activityOnly && !["Unknown","Unavailable"].contains(row.goal) {
                     Button(row.goal=="None" ? "Add Goal":"Edit Goal"){feed.edit(row)}
                         .disabled(feed.saving).foregroundStyle(violet)
                 }
@@ -350,7 +350,7 @@ private struct ThreadLine:View {
                     if let prompt=row.prompt,!prompt.isEmpty {
                         Text(verbatim:prompt).font(.system(size:13,weight:.medium)).fixedSize(horizontal:false,vertical:true)
                     }
-                    if let q=row.question,!q.choices.isEmpty {
+                    if let q=row.question,q.key != nil,!q.choices.isEmpty {
                         Text("Choose an answer").font(.caption).foregroundStyle(muted)
                         ForEach(q.choices,id:\.self){option in
                             Button(action:{feed.respond(row,option,choice:true)}){
@@ -360,26 +360,34 @@ private struct ThreadLine:View {
                         }
                     }
                 }.padding(10).background(Color.orange.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
-            } else if !row.attention && row.desktopWindow != nil && !row.windowOnly && row.parent==nil {
+            } else if !row.attention && !row.windowOnly && row.parent==nil &&
+                        (row.desktopWindow != nil || row.ownerReady || feed.replies[row.id]?.isEmpty==false) {
+                let ready=row.isChatGPT ? row.desktopWindow != nil :
+                    (row.live=="Running" && row.turn=="inProgress" && !row.turnID.isEmpty && (row.desktopWindow != nil || row.ownerReady))
                 let draft=Binding<String>(get:{feed.replies[row.id] ?? ""},set:{feed.replies[row.id]=$0;feed.onChange?()})
-                HStack(alignment:.bottom,spacing:6){
-                    ReplyEditor(text:draft,placeholder:(row.isChatGPT ? "Message ":"Steer ")+String(row.title.prefix(27))){
-                        feed.respond(row,draft.wrappedValue,choice:false)
-                    }.frame(maxWidth:.infinity).frame(height:CGFloat(min(5,max(1,draft.wrappedValue.count/31+draft.wrappedValue.components(separatedBy:"\n").count)))*17+8)
-                    Button(action:{feed.respond(row,draft.wrappedValue,choice:false)}){
-                        Image(systemName:"arrow.up.circle.fill").font(.system(size:23)).foregroundStyle(violet)
-                    }.accessibilityLabel((row.isChatGPT ? "Send to ":"Steer ")+row.title)
-                    .disabled(feed.sending || feed.saving || draft.wrappedValue.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    .opacity(draft.wrappedValue.isEmpty ? 0.42:1)
-                    .help((row.isChatGPT ? "Send to ":"Steer ")+row.title)
-                }.padding(8).background(surface,in:RoundedRectangle(cornerRadius:12)).padding(.top,7)
+                if ready || !draft.wrappedValue.isEmpty {
+                    HStack(alignment:.bottom,spacing:6){
+                        ReplyEditor(text:draft,placeholder:(row.isChatGPT ? "Message ":"Steer ")+String(row.title.prefix(27))){
+                            if ready {feed.respond(row,draft.wrappedValue,choice:false)}
+                        }.frame(maxWidth:.infinity).frame(height:CGFloat(min(5,max(1,draft.wrappedValue.count/31+draft.wrappedValue.components(separatedBy:"\n").count)))*17+8)
+                        Button(action:{feed.respond(row,draft.wrappedValue,choice:false)}){
+                            Image(systemName:"arrow.up.circle.fill").font(.system(size:23)).foregroundStyle(violet)
+                        }.accessibilityLabel((row.isChatGPT ? "Send to ":"Steer ")+row.title)
+                        .disabled(!ready || feed.sending || feed.saving || draft.wrappedValue.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        .opacity(draft.wrappedValue.isEmpty ? 0.42:1)
+                        .help((row.isChatGPT ? "Send to ":"Steer ")+row.title)
+                    }.padding(8).background(surface,in:RoundedRectangle(cornerRadius:12)).padding(.top,7)
+                }
+                if !ready && !draft.wrappedValue.isEmpty {
+                    Text(row.desktopWindow==nil ? "Open the chat to reconnect." : "Steer is available while Codex is working.").foregroundStyle(muted)
+                }
             }
             HStack(spacing:6) {
                 if row.windowOpen && !row.windowOnly { Button(action:{feed.closeChat(row)}) {
                     HStack(spacing:5){Image(systemName:"xmark");Text("Close")}.frame(maxWidth:.infinity).frame(height:35).background(surface,in:RoundedRectangle(cornerRadius:10))
                 }.disabled(row.attention || feed.closing || feed.sending || feed.saving).accessibilityIdentifier("close-"+row.id).help(row.parent == nil ? "Close chat window" : "Close side tab") }
                 Button(action:{feed.open(row)}) {
-                    HStack(spacing:5){Text(row.attention ? "Reply in Codex":row.document ? "Show document" : row.isChatGPT ? "Show window" : "Open chat");Image(systemName:"arrow.up.right")}.frame(maxWidth:.infinity).frame(height:35)
+                    HStack(spacing:5){Text(row.live?.contains("Approval")==true ? "Review in Codex" : row.attention ? "Reply in Codex":row.document ? "Show document" : row.isChatGPT ? "Show window" : "Open chat");Image(systemName:"arrow.up.right")}.frame(maxWidth:.infinity).frame(height:35)
                         .foregroundStyle(.white).background(ink,in:RoundedRectangle(cornerRadius:10))
                 }
             }.font(.system(size:12,weight:.medium)).padding(.top,12)
@@ -455,6 +463,11 @@ struct PanelView:View {
         let snapshot=feed.visible
         return VStack(spacing:0){
             if feed.needsAccess {accessSetup}
+            if !feed.connectionHelp.isEmpty {
+                Text(feed.connectionHelp).multilineTextAlignment(.leading)
+                    .foregroundStyle(muted).fixedSize(horizontal:false,vertical:true)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(12)
+            }
             ForEach(Chat.headings.indices.filter{section in
                 feed.needsAccess ? feed.shown.contains(where:{$0.section==section}) :
                     (section != 2 || feed.shown.contains(where:{$0.document}))
@@ -468,12 +481,12 @@ struct PanelView:View {
                 }.font(.system(size:10,weight:.medium)).foregroundStyle(muted)
                     .padding(.horizontal,15).padding(.vertical,5)
                 ForEach(snapshot.filter{$0.section==section}){row in
-                    ThreadLine(feed:feed,row:row).disabled(feed.windowScanFailed)
+                    ThreadLine(feed:feed,row:row).disabled(feed.windowScanFailed && !row.activityOnly)
                     hairline
                 }
             }
-            if feed.shown.isEmpty {
-                Text(feed.note.hasPrefix("Checked") ? (feed.needsAccess ? "No running or pinned chats" : "No open or pinned chats") : feed.note)
+            if feed.shown.isEmpty && feed.connectionHelp.isEmpty {
+                Text(feed.note.hasPrefix("Checked") ? (feed.needsAccess ? "No running chats. Use + to pin a chat." : "Open a chat or use + to pin one.") : feed.note)
                     .multilineTextAlignment(.center).foregroundStyle(muted).padding(12)
             }
         }
@@ -521,7 +534,7 @@ struct PanelView:View {
             }
             else if !feed.updateNotice.isEmpty {Text(feed.updateNotice).foregroundStyle(violet).layoutPriority(1)}
             else if feed.note.hasPrefix("Checked") {Text(feed.note).monospacedDigit()}
-            else {Text("Connecting…")}
+            else {Text(feed.note)}
         }.lineLimit(1).foregroundStyle(muted).padding(.horizontal,15).frame(height:36).help(feed.note)
     }
     var body:some View {
