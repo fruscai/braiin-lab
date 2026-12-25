@@ -3,6 +3,23 @@ import ApplicationServices
 
 typealias DesktopWindow=(String,AXUIElement,NSRunningApplication)
 
+// Batch only the attributes needed to find controls. Never read AXValue
+// from an arbitrary node while locating a composer or the Goal editor.
+struct ControlNode {
+    private static let keys=["AXRole","AXSubrole","AXTitle","AXChildren"]
+    let role:String, subrole:String, title:String, parts:[AXUIElement]
+    init?(_ element:AXUIElement) {
+        var result:CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element,Self.keys as CFArray,[],&result) == .success,
+              let values=result as? [Any],values.count==Self.keys.count,
+              let role=values[0] as? String else {return nil}
+        self.role=role
+        subrole=values[1] as? String ?? ""
+        title=values[2] as? String ?? ""
+        parts=values[3] as? [AXUIElement] ?? []
+    }
+}
+
 // AXWindows can omit other Spaces. Retain only live handles for this app
 // process. Read the title and minimized flag again on every pass.
 final class WindowInventory {

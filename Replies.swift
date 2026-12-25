@@ -26,20 +26,21 @@ enum DesktopReply {
     // and embedded pages, even if they use identical composer controls.
     static func composer(_ window:AXUIElement,chatTitle:String)->AXUIElement? {
         var stack=[(window,false,false)],matches=[AXUIElement]()
-        let deadline=ProcessInfo.processInfo.systemUptime+0.5
+        let deadline=ProcessInfo.processInfo.systemUptime+1.2
         while let (e,main,conversation)=stack.popLast(){
             if ProcessInfo.processInfo.systemUptime>deadline {return nil}
-            let r=role(e)
-            if r=="AXWebArea" && title(e) != chatTitle {continue}
-            if r=="AXTextArea",main,conversation,["Work with ChatGPT","Work with Codex"].contains(title(e)),enabled(e) {
+            guard let node=ControlNode(e) else {return nil}
+            let r=node.role
+            if r=="AXWebArea" && node.title != chatTitle {continue}
+            if r=="AXTextArea",main,conversation,["Work with ChatGPT","Work with Codex"].contains(node.title),enabled(e) {
                 matches.append(e);continue
             }
             guard ["AXWindow","AXWebArea","AXGroup","AXScrollArea","AXSplitGroup"].contains(r) else {continue}
-            let sub=ax(e,"AXSubrole") as? String ?? ""
+            let sub=node.subrole
             if ["AXLandmarkNavigation","AXLandmarkComplementary","AXTabPanel","AXLandmarkBanner"].contains(sub){continue}
             let inside=main || sub=="AXLandmarkMain"
-            let region=conversation || (sub=="AXLandmarkRegion" && title(e)=="Conversation")
-            stack+=children(e).map{($0,inside,region)}
+            let region=conversation || (sub=="AXLandmarkRegion" && node.title=="Conversation")
+            stack+=node.parts.map{($0,inside,region)}
         }
         return matches.count==1 ? matches.first:nil
     }
@@ -115,6 +116,7 @@ enum DesktopReply {
         guard let field=target(),enabled(field),let initial=fieldValue(field) else {return .changed}
         let steer = !row.isChatGPT
         if steer && (row.live != "Running" || row.turn != "inProgress" || row.turnID.isEmpty) {return .notRunning}
+        func currentTurn()->Bool { !steer || DesktopActivity()?.confirmsRunningTurn(row)==true }
         let action=steer ? "Steer":"Send"
         let before=controls(field)
         func has(_ label:String)->Bool {before.contains{role($0)=="AXButton" && title($0)==label}}
@@ -124,8 +126,8 @@ enum DesktopReply {
             guard !before.contains(where:{role($0)=="AXButton" && ["Send","Steer"].contains(title($0)) && enabled($0)}),
                   fieldValue(field)=="" else {return .changed}
             // One field-scoped write. No keystrokes, clipboard, Space switch or focus change.
-            guard reader.verifiedWindow(row) != nil,let fresh=target(),CFEqual(fresh,field),
-                  fieldValue(fresh)=="",
+            guard reader.verifiedWindow(row) != nil,currentTurn() else {return .changed}
+            guard let fresh=target(),CFEqual(fresh,field),fieldValue(fresh)=="",
                   AXUIElementSetAttributeValue(fresh,kAXValueAttribute as CFString,text as CFString) == .success else{return .noInput}
         }
         for _ in 0..<12 {
@@ -137,10 +139,11 @@ enum DesktopReply {
             guard reader.verifiedWindow(row) != nil,let current=target(),CFEqual(current,field),fieldValue(current)==text,
                   controls(current).contains(where:{CFEqual($0,candidates[0]) && title($0)==action && enabled($0)}) else {return .check}
             let baseline=steer ? DesktopActivity()?.messageOrdinal(row):nil
-            if steer && (baseline==nil || row.turn != "inProgress") {return .check}
+            if steer && (baseline==nil || !currentTurn()) {return .changed}
             // Exactly one press. Do not click screen coordinates for a control
             // that can turn into Stop between observation and delivery.
-            guard title(candidates[0])==action,fieldValue(current)==text,
+            guard WindowInventory.title(window)==row.title,fieldValue(current)==text,
+                  enabled(candidates[0]),title(candidates[0])==action,
                   AXUIElementPerformAction(candidates[0],kAXPressAction as CFString) == .success else{return .check}
             for _ in 0..<20 {
                 Thread.sleep(forTimeInterval:0.15)

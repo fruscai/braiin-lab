@@ -12,22 +12,28 @@ struct DesktopGoal {
         return result
     }
     private func str(_ e:AXUIElement,_ key:String)->String {attribute(e,key) as? String ?? ""}
-    private func tree(_ window:AXUIElement,webOnly:Bool=false)throws->[AXUIElement] {
-        var items=[window],i=0,matched=false
-        while i<items.count && i<3000 {
-            let e=items[i];i+=1
-            let role=str(e,"AXRole")
-            if role=="AXWebArea" {
-                guard str(e,"AXTitle")==row.title else {throw Failure.invalid}
+    private func tree(_ window:AXUIElement)throws->[AXUIElement] {
+        var pending=[(window,false)],controls=[AXUIElement](),matched=false
+        let deadline=ProcessInfo.processInfo.systemUptime+2
+        while let (element,inside)=pending.popLast() {
+            guard ProcessInfo.processInfo.systemUptime<deadline,let node=ControlNode(element) else {throw Failure.invalid}
+            let web=node.role=="AXWebArea"
+            if web {
+                // Never target an embedded preview, even if it has a Save button.
+                if inside {continue}
+                guard node.title==row.title,!matched else {throw Failure.invalid}
                 matched=true
-                if webOnly {return [e]}
             }
-            if role != "AXTextArea" && role != "AXStaticText" {
-                items += attribute(e,"AXChildren") as? [AXUIElement] ?? []
+            if inside,["AXButton","AXTextArea"].contains(node.role) {
+                controls.append(element)
+                continue
             }
+            if ["AXLandmarkNavigation","AXLandmarkComplementary","AXTabPanel"].contains(node.subrole)
+                || ["AXStaticText","AXLink","AXImage","AXHeading","AXTable","AXParagraph","AXListItem"].contains(node.role) {continue}
+            pending+=node.parts.map{($0,inside || web)}
         }
-        guard matched,i==items.count else {throw Failure.invalid}
-        return items
+        guard matched else {throw Failure.invalid}
+        return controls
     }
     private func unique(_ list:[AXUIElement],_ role:String,_ label:String)throws->AXUIElement {
         let found=list.filter{str($0,"AXRole")==role && str($0,"AXTitle")==label}
@@ -42,7 +48,7 @@ struct DesktopGoal {
         Thread.sleep(forTimeInterval:0.4)
     }
     func submit(reader:Reader)throws {
-        guard AXIsProcessTrusted(),!row.rawGoal.isEmpty,!row.title.isEmpty,NSEvent.pressedMouseButtons==0,
+        guard AXIsProcessTrusted(),!row.rawGoal.isEmpty,!row.title.isEmpty,
               let app=NSRunningApplication.runningApplications(withBundleIdentifier:"com.openai.codex").first(where:{$0.bundleURL?.path=="/Applications/ChatGPT.app"}) else {throw Failure.invalid}
         // Keep the same live window across Spaces. A fresh AXWindows list
         // may omit it. Never substitute a different same-title window.
@@ -54,7 +60,10 @@ struct DesktopGoal {
         let initial=try tree(w)
         let expected=editableGoal(row.rawGoal)
         func compact(_ text:String)->String{text.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")}
-        guard initial.contains(where:{str($0,"AXRole")=="AXButton" && str($0,"AXTitle").contains(compact(row.rawGoal))}) else {throw Failure.invalid}
+        let matchesHeader=initial.contains{str($0,"AXRole")=="AXButton" && compact(str($0,"AXTitle")).contains(compact(row.rawGoal))}
+        // Desktop may truncate a long objective in the header. An edit can
+        // still prove its identity from the complete field before writing.
+        guard matchesHeader || edit.replace else {throw Failure.invalid}
         if edit.removing {
             try click(unique(initial,"AXButton","Clear goal"),w,app.processIdentifier)
             return
@@ -73,16 +82,25 @@ struct DesktopGoal {
                 Thread.sleep(forTimeInterval:0.45)
             }
         }
-        let field=try unique(tree(w),"AXTextArea","Goal")
+        var opened:AXUIElement?
+        for attempt in 0..<8 {
+            if attempt>0 {Thread.sleep(forTimeInterval:0.14)}
+            if let candidate=try? unique(tree(w),"AXTextArea","Goal") {opened=candidate;break}
+        }
+        guard let field=opened else {throw Failure.invalid}
         func ready()->Bool {
             WindowInventory.title(w)==row.title &&
-            attribute(w,"AXMinimized") as? Bool==false && NSEvent.pressedMouseButtons==0
+            attribute(w,"AXMinimized") as? Bool==false && (!foreground() || NSEvent.pressedMouseButtons==0)
         }
-        let raw=str(field,"AXValue")
-        let original=raw.hasSuffix("\n") ? String(raw.dropLast()):raw
-        guard ready(),original.isEmpty || compact(original)==compact(expected) || original==edit.text else {throw Failure.invalid}
+        func value()->String? {
+            guard let raw=attribute(field,"AXValue") as? String else {return nil}
+            return raw.hasSuffix("\n") && raw != edit.text ? String(raw.dropLast()):raw
+        }
+        guard ready(),let original=value(),
+              original==expected || original==row.rawGoal ||
+              (matchesHeader && (original.isEmpty || compact(original)==compact(expected) || original==edit.text)) else {throw Failure.invalid}
         if original != edit.text {
-            guard reader.verifiedWindow(row) != nil,str(field,"AXValue")==raw,
+            guard reader.verifiedWindow(row) != nil,value()==original,
                   AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,edit.text as CFString) == .success else {throw Failure.invalid}
         }
         for _ in 0..<10 {
@@ -90,18 +108,18 @@ struct DesktopGoal {
             guard ready() else {throw Failure.invalid}
             let updated=try tree(w)
             guard CFEqual(field,try unique(updated,"AXTextArea","Goal")) else {throw Failure.invalid}
-            if str(field,"AXValue") != edit.text {continue}
-            let save=try unique(updated,"AXButton","Save")
+            if value() != edit.text {continue}
+            guard let save=try? unique(updated,"AXButton","Save") else {continue}
             if attribute(save,"AXEnabled") as? Bool != true {continue}
-            guard str(field,"AXValue")==edit.text else {throw Failure.invalid}
-            guard reader.verifiedWindow(row) != nil,ready(),str(field,"AXValue")==edit.text else {throw Failure.invalid}
+            guard value()==edit.text else {throw Failure.invalid}
+            guard reader.verifiedWindow(row) != nil,ready(),value()==edit.text else {throw Failure.invalid}
             if !foreground() {
                 // No cursor or key events in another Space. Only address
                 // this exact Save control and independently read back the Goal.
                 guard AXUIElementPerformAction(save,kAXPressAction as CFString) == .success else {throw Failure.rejected}
                 return
             }
-            guard desktopPress(save,w,validate:{ready() && str(field,"AXValue")==edit.text && str(save,"AXTitle")=="Save"}) else {throw Failure.invalid}
+            guard desktopPress(save,w,validate:{ready() && value()==edit.text && str(save,"AXTitle")=="Save"}) else {throw Failure.invalid}
             return
         }
         throw Failure.invalid

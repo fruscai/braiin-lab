@@ -115,6 +115,16 @@ final class DesktopActivity {
         }
         return owners.count==1 ? owners.first:nil
     }
+    // The composer can survive a turn change. Re-read the current turn at
+    // the point of action rather than trusting the row that opened it.
+    func confirmsRunningTurn(_ row:Chat)->Bool {
+        guard !row.isChatGPT,row.parent==nil,!row.attention,row.live=="Running",
+              row.turn=="inProgress",!row.turnID.isEmpty else {return false}
+        var current=[Chat(id:row.id,title:row.title,project:row.project)]
+        apply(to:&current,details:[])
+        return current[0].live=="Running" && current[0].turnID==row.turnID
+    }
+
     // Inspect only a newly appended user item in the exact expected turn.
     // Never treat a cleared editor or matching old message as delivery.
     func messageOrdinal(_ row:Chat,text:String?=nil)->Int64? {
