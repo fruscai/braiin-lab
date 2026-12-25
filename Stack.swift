@@ -170,6 +170,13 @@ private struct ThreadLine:View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     private var subtitle:String {
         guard hover else {
+            if feed.changed.contains(row.id),!row.attention {
+                if row.isChatGPT {return row.live=="Running" ? "ChatGPT · Running · Updated":"ChatGPT · Updated"}
+                return row.sourceName+(row.live=="Running" ? " · Running":"")+" · New message"
+            }
+            if row.live=="Running",let last=row.eventLabel {
+                return row.sourceName+" · Running · "+last
+            }
             if row.live=="Running" {return row.sourceName+(row.windowOpen ? " · Open · Running":" · Running")}
             if row.attention {return row.sourceName}
             if row.windowOpen {return row.sourceName+" · Open"}
@@ -206,7 +213,7 @@ private struct ThreadLine:View {
                 Image(systemName:row.document || row.menuWindow != nil ? "arrow.up.right":"chevron.right").font(.system(size:9,weight:.medium)).foregroundStyle(muted).rotationEffect(.degrees(selected ? 90:0))
             }.padding(.horizontal,15).padding(.vertical,12).frame(minHeight:59).contentShape(Rectangle())
         }
-        .help(row.parent.map{"Linked to "+$0.title} ?? row.title).accessibilityLabel(row.title).accessibilityValue(hover ? subtitle : row.sourceName+" · "+(row.windowOpen && !row.isChatGPT ? "Open · ":"")+row.statusDescription).accessibilityIdentifier("thread-"+row.id)
+        .help(row.parent.map{"Linked to "+$0.title} ?? row.title).accessibilityLabel(row.title).accessibilityValue(hover || feed.changed.contains(row.id) ? subtitle : row.sourceName+" · "+(row.windowOpen && !row.isChatGPT ? "Open · ":"")+row.statusDescription).accessibilityIdentifier("thread-"+row.id)
         .background(selected ? selectedFill : hover ? surface : .white)
         .background(RowHover(hover:$hover))
         .onDisappear {hover=false}
@@ -304,6 +311,9 @@ private struct ThreadLine:View {
                 }.foregroundStyle(violet).padding(.vertical,7).accessibilityIdentifier("openParent")
             }
             if !row.isChatGPT {goalTools}
+            if row.isChatGPT && feed.changed.contains(row.id) {
+                Text("Chat updated · Waiting for the window preview").font(.caption).foregroundStyle(muted)
+            }
             if !messages.isEmpty || (!row.isChatGPT && row.question==nil) {
                 Text(row.isChatGPT ? "Messages in window":"Saved messages").foregroundStyle(muted).font(.system(size:10)).padding(.bottom,3)
                 if messages.isEmpty {Text(row.historyRead ? "No saved messages" : feed.busy ? "Reading…" : "Messages unavailable").foregroundStyle(muted)}
@@ -401,7 +411,7 @@ struct PanelView:View {
                 }.font(.system(size:10,weight:.medium)).foregroundStyle(muted)
                     .padding(.horizontal,15).padding(.vertical,5)
                 ForEach(snapshot.filter{$0.section==section}){row in
-                    ThreadLine(feed:feed,row:row)
+                    ThreadLine(feed:feed,row:row).disabled(feed.windowScanFailed)
                     hairline
                 }
             }

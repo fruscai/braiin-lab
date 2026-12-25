@@ -89,8 +89,9 @@ final class Feed:ObservableObject {
         let all=shown
         if more { return all }
         let urgent=all.filter{$0.attention || $0.live=="Running"}
-        let priority=all.filter{!$0.attention && $0.live != "Running" && kept.contains($0.id)}
-        let other=all.filter{!$0.attention && $0.live != "Running" && !kept.contains($0.id)}
+        let rest=all.filter{!$0.attention && $0.live != "Running"}
+        let priority=rest.filter{changed.contains($0.id) || kept.contains($0.id)}
+        let other=rest.filter{!changed.contains($0.id) && !kept.contains($0.id)}
         let selected=Set((urgent+priority+other).prefix(5).map{$0.id})
         var top=all.filter{selected.contains($0.id)}
         if let id=expanded, !top.contains(where:{$0.id==id}),let row=all.first(where:{$0.id==id}),top.last?.attention == false {
@@ -105,6 +106,7 @@ final class Feed:ObservableObject {
         defaults.set(try? JSONEncoder().encode(hidden),forKey:"hiddenRows")
     }
     func toggle(_ row:Chat){
+        changed.remove(row.id)
         expanded = expanded == row.id ? nil : row.id
         onChange?()
         if expanded != nil { refresh() }
@@ -162,6 +164,79 @@ final class Feed:ObservableObject {
             self.reloadFeedback=""
         }
     }
+    private(set) var windowScanFailed=false
+    private var readingActivity=false
+    private var seen=[String:Int64]()
+    private(set) var changed=Set<String>()
+    private func publish(_ batch:[Chat]) {
+        let ids=Set(batch.map{$0.id})
+        seen=seen.filter{ids.contains($0.key)}
+        changed.formIntersection(ids)
+        for row in batch {
+            if row.id.hasPrefix("chatgpt:"),row.newest>0 {
+                if let old=rows.first(where:{$0.id==row.id}),old.newest>0,row.newest>old.newest,
+                   expanded != row.id || (old.steps.map{$0.fullText}==row.steps.map{$0.fullText}) {
+                    changed.insert(row.id)
+                }
+                if expanded==row.id,!row.steps.isEmpty,
+                   let old=rows.first(where:{$0.id==row.id}),old.steps.map({$0.fullText}) != row.steps.map({$0.fullText}) {
+                    changed.remove(row.id)
+                }
+                continue
+            }
+            guard let cursor=row.messageOrdinal else {continue}
+            if let previous=seen[row.id],cursor>previous,expanded != row.id {changed.insert(row.id)}
+            seen[row.id]=max(seen[row.id] ?? cursor,cursor)
+        }
+        rows=batch
+    }
+    // A slow window scan or a control waiting for Desktop must not block
+    // existing Codex rows. Only read local history. Never retry a write.
+    func readActivity() {
+        guard !diagnostic,!readingActivity else {return}
+        let snapshot=rows.filter{!$0.attention && !$0.windowOnly}
+        guard !snapshot.isEmpty else {return}
+        let selected=expanded, generation=lastSuccess
+        readingActivity=true
+        DispatchQueue.global(qos:.utility).async { [self] in
+            var sample=snapshot.filter{!$0.isChatGPT}.map{Chat(id:$0.id,title:$0.title,project:$0.project)}
+            let chats=Set(snapshot.filter{$0.isChatGPT}.map{$0.id})
+            let catalog=DesktopActivity()?.chatGPT(titles:[],keeping:chats) ?? []
+            DesktopActivity()?.apply(to:&sample,details:Set([selected].compactMap{$0}))
+            let updates=sample
+            DispatchQueue.main.async { [self] in
+                readingActivity=false
+                guard generation==lastSuccess,selected==expanded else {return}
+                var next=rows
+                for i in next.indices where !next[i].attention {
+                    if next[i].isChatGPT {
+                        if let chat=catalog.first(where:{$0.id==next[i].id}),chat.newest>next[i].newest {
+                            next[i].newest=chat.newest
+                            next[i].updated=chat.updated
+                        }
+                        continue
+                    }
+                    guard let fresh=updates.first(where:{$0.id==next[i].id}) else {continue}
+                    guard fresh.observedAt>next[i].observedAt else {continue}
+                    next[i].observedAt=fresh.observedAt
+                    next[i].messageOrdinal=fresh.messageOrdinal ?? next[i].messageOrdinal
+                    next[i].eventLabel=fresh.eventLabel
+                    if let status=fresh.live {
+                        next[i].live=status
+                        next[i].turnID=fresh.turnID
+                        next[i].turn=fresh.turn
+                        next[i].completedTurn=fresh.completedTurn
+                    }
+                    if fresh.id==selected,let date=fresh.steps.first?.date,date >= (next[i].steps.first?.date ?? .distantPast) {
+                        next[i].steps=fresh.steps
+                        next[i].historyRead=true
+                    }
+                }
+                publish(next)
+                onChange?()
+            }
+        }
+    }
     func refresh(){
         if Date().timeIntervalSince(lastSuccess)>25 && !rows.isEmpty {
             recent=[];rows=[];note="Data expired · reconnecting";onChange?()
@@ -189,8 +264,22 @@ final class Feed:ObservableObject {
                     again=true;return
                 }
                 guard let result else {
-                    recent=[];rows=[]
-                    note=openOnly ? "Window list unavailable · retrying" : "Reader offline · retrying"
+                    windowScanFailed=true
+                    recent=[]
+                    if openOnly,Date().timeIntervalSince(lastSuccess)<25 {
+                        // Keep IDs for the independent reader during a transient
+                        // failure. Discard controls and any unverified request.
+                        var prior=rows
+                        for i in prior.indices {
+                            prior[i].desktopWindow=nil
+                            prior[i].menuWindow=nil
+                            prior[i].question=nil
+                            prior[i].live=nil
+                            prior[i].eventLabel=nil
+                        }
+                        rows=prior
+                    } else {rows=[]}
+                    note=openOnly ? "Rechecking windows…" : "Reader offline · retrying"
                     if manual {finishReload("Reload failed · retrying")}
                     onChange?();return
                 }
@@ -200,7 +289,28 @@ final class Feed:ObservableObject {
                     }
                 }
                 if recent != candidates {recent=candidates}
-                rows=result
+                windowScanFailed=false
+                var reconciled=result
+                for i in reconciled.indices where reconciled[i].isChatGPT {
+                    if let prior=rows.first(where:{$0.id==reconciled[i].id}),prior.newest>reconciled[i].newest {
+                        reconciled[i].newest=prior.newest
+                        reconciled[i].updated=prior.updated
+                    }
+                }
+                // A window scan may finish after a newer history event.
+                for i in reconciled.indices where !reconciled[i].isChatGPT && !reconciled[i].attention {
+                    guard let prior=rows.first(where:{$0.id==reconciled[i].id}),
+                          !prior.attention,prior.observedAt>reconciled[i].observedAt else {continue}
+                    reconciled[i].messageOrdinal=prior.messageOrdinal
+                    reconciled[i].eventLabel=prior.eventLabel
+                    reconciled[i].observedAt=prior.observedAt
+                    reconciled[i].live=prior.live
+                    reconciled[i].turn=prior.turn
+                    reconciled[i].turnID=prior.turnID
+                    reconciled[i].completedTurn=prior.completedTurn
+                    if expanded==prior.id,!prior.steps.isEmpty {reconciled[i].steps=prior.steps}
+                }
+                publish(reconciled)
                 lastSuccess=Date()
                 note="Checked " + lastSuccess.formatted(date:.omitted,time:.standard)
                 if !diagnostic {
@@ -297,6 +407,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var panel:NSPanel!
     var host:NSHostingView<PanelView>!
     var timer:Timer?
+    private var activityWatch:ActivityWatch?
     var icon:NSStatusItem!
     var checks=0
     var previousWaits=Set<String>()
@@ -337,6 +448,11 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         layout()
         if !diagnostic && !CommandLine.arguments.contains("--start-hidden") {panel.orderFrontRegardless()}
         feed.refresh()
+        if !diagnostic {
+            activityWatch=ActivityWatch { [weak self] in
+                DispatchQueue.main.async {self?.feed.readActivity()}
+            }
+        }
         let poll=Timer(timeInterval:diagnostic ? 3 : 2,repeats:true){[weak self] _ in
             guard let self else {return}
             if !feed.busy {feed.refresh()}

@@ -155,6 +155,31 @@ final class DesktopActivity {
         }
         if ok,let first=updates.first?.date,first >= (row.steps.first?.date ?? .distantPast) {
             row.steps=updates
+            row.historyRead=true
+        }
+    }
+    // A cursor for each conversation, independent of its window. Read only
+    // metadata for collapsed rows. A tool event is never a reply or approval.
+    private func activity(_ row:inout Chat) {
+        let sql="""
+        SELECT rollout_ordinal,item_type FROM history.thread_items
+        WHERE thread_id=? AND item_type IN ('userMessage','agentMessage')
+        ORDER BY rollout_ordinal DESC LIMIT 1
+        """
+        _=query(sql,[row.id]) { s in
+            row.messageOrdinal=sqlite3_column_int64(s,0)
+        }
+        guard row.live=="Running",!row.turnID.isEmpty else {return}
+        let work="""
+        SELECT item_type FROM history.thread_items WHERE thread_id=? AND turn_id=?
+        AND item_type IN ('commandExecution','fileChange','webSearch','mcpToolCall','agentMessage','userMessage')
+        ORDER BY rollout_ordinal DESC LIMIT 1
+        """
+        _=query(work,[row.id,row.turnID]) { s in
+            guard let p=sqlite3_column_text(s,0) else {return}
+            row.eventLabel=["commandExecution":"Command","fileChange":"File edit",
+                "webSearch":"Web search","mcpToolCall":"Tool call","agentMessage":"Reply",
+                "userMessage":"Message"][String(cString:p)]
         }
     }
     func apply(to rows:inout [Chat],details:Set<String>) {
@@ -173,8 +198,13 @@ final class DesktopActivity {
         ORDER BY h.rollout_ordinal DESC LIMIT 1
         """
         let profile=home.appendingPathComponent("Library/Application Support/Codex").path
-        for i in rows.indices where rows[i].live==nil {
+        for i in rows.indices where !rows[i].isChatGPT {
             if details.contains(rows[i].id) {latest(&rows[i])}
+            defer {
+                activity(&rows[i])
+                rows[i].observedAt=ProcessInfo.processInfo.systemUptime
+            }
+            guard rows[i].live==nil else {continue}
             var result:String?
             if query(sql,[profile,rows[i].id],{s in
                 guard let p=sqlite3_column_text(s,1) else {return}
@@ -193,4 +223,48 @@ final class DesktopActivity {
             }) {rows[i].live=result}
         }
     }
+}
+
+// Subscribe to local Desktop changes without starting or attaching a turn.
+// Coalesce bursts and reopen rotated files. The timer covers missed events.
+final class ActivityWatch {
+    private let queue=DispatchQueue(label:"braiin.activity",qos:.utility)
+    private var sources=[String:DispatchSourceFileSystemObject]()
+    private let timer:DispatchSourceTimer
+    private var scheduled=false
+    private let notify:()->Void
+    init(_ notify:@escaping ()->Void) {
+        self.notify=notify
+        timer=DispatchSource.makeTimerSource(queue:queue)
+        timer.schedule(deadline:.now(),repeating:.seconds(2),leeway:.milliseconds(80))
+        timer.setEventHandler { [weak self] in self?.connect();self?.schedule() }
+        timer.resume()
+    }
+    private func schedule() {
+        guard !scheduled else {return}
+        scheduled=true
+        queue.asyncAfter(deadline:.now()+0.25) { [weak self] in
+            self?.scheduled=false
+            self?.notify()
+        }
+    }
+    private func connect() {
+        let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        for file in ["thread_history_1.sqlite-wal","sqlite/codex.db-wal"] where sources[file]==nil {
+            let fd=open(root.appendingPathComponent(file).path,O_EVTONLY|O_CLOEXEC)
+            guard fd>=0 else {continue}
+            let stream=DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.rename,.delete,.revoke],queue:queue)
+            stream.setCancelHandler {Darwin.close(fd)}
+            stream.setEventHandler { [weak self] in
+                guard let self,let current=self.sources[file] else {return}
+                if !current.data.intersection([.rename,.delete,.revoke]).isEmpty {
+                    current.cancel();self.sources[file]=nil
+                }
+                self.schedule()
+            }
+            sources[file]=stream
+            stream.resume()
+        }
+    }
+    deinit {timer.cancel();for source in sources.values {source.cancel()}}
 }

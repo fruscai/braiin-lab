@@ -429,6 +429,9 @@ struct Chat: Identifiable {
     var live:String?
     var updated = 0
     var steps = [SavedStep]()
+    var messageOrdinal:Int64?
+    var eventLabel:String?
+    var observedAt:TimeInterval=0
     var turnID = ""
     var newest:Double = 0
     var historyRead = false

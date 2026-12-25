@@ -18,13 +18,19 @@ final class WindowInventory {
             AXUIElementSetMessagingTimeout(root,0.25)
             guard let listed=ax(root,"AXWindows") as? [AXUIElement] else {throw Failure.disconnected}
             known=listed+known.filter{old in
-                !listed.contains{CFEqual(old,$0)} && ax(old,"AXRole") as? String=="AXWindow" && ax(old,"AXMinimized") is Bool
+                guard !listed.contains(where:{CFEqual(old,$0)}) else {return false}
+                // A temporary timeout during a Space change is not a close.
+                // Retain the handle for retry only. Never reuse a cached title.
+                var role:CFTypeRef?
+                let status=AXUIElementCopyAttributeValue(old,"AXRole" as CFString,&role)
+                return status == .cannotComplete || (status == .success && role as? String=="AXWindow")
             }
             for window in known {
+                AXUIElementSetMessagingTimeout(window,0.25)
                 if let title=Self.title(window){found.append((title,window,app))}
             }
         }
-        if found.isEmpty {known=[]}
+        if let pid, NSRunningApplication(processIdentifier:pid)?.isTerminated != false {known=[];self.pid=nil}
         return found
     }
     static func title(_ window:AXUIElement)->String? {
@@ -77,16 +83,18 @@ func visibleMessages(_ window:AXUIElement,title:String)->[SavedStep] {
             while let parent=groups.popLast(),ProcessInfo.processInfo.systemUptime<deadline {
                 if ax(parent,"AXRole") as? String != "AXGroup" {continue}
                 let items=children(parent)
-                var messages=[(String,AXUIElement)]()
-                for (i,heading) in items.enumerated() where i+1<items.count {
+                // Read the tail first. Scanning every earlier heading can exhaust
+                // the deadline before reaching the latest response.
+                var paired=false
+                for i in items.indices.dropLast().reversed() {
+                    guard ProcessInfo.processInfo.systemUptime<deadline else {return []}
+                    let heading=items[i]
                     guard ax(heading,"AXRole") as? String=="AXHeading",
                           let label=ax(heading,"AXTitle") as? String,
                           ["You said:","ChatGPT said:"].contains(label),
                           ax(items[i+1],"AXRole") as? String=="AXGroup" else {continue}
-                    messages.append((label,items[i+1]))
-                }
-                if messages.isEmpty {groups+=items;continue}
-                for (speaker,body) in messages.reversed() {
+                    paired=true
+                    let speaker=label,body=items[i+1]
                     var pending=[body],pieces=[String]()
                     while let child=pending.popLast(){
                         guard ProcessInfo.processInfo.systemUptime<deadline else {return []}
@@ -105,6 +113,7 @@ func visibleMessages(_ window:AXUIElement,title:String)->[SavedStep] {
                     result.append(SavedStep((user ? "You":"ChatGPT")+" · "+text,entry:[:],item:[:]))
                     if result.count==2 {return WindowInventory.title(window)==title ? result:[]}
                 }
+                if !paired {groups+=items}
             }
         }
         if !result.isEmpty {return WindowInventory.title(window)==title ? result:[]}
