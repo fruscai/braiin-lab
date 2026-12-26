@@ -1,5 +1,7 @@
 # Braiin Lab
 
+[Contributing](#contributing) · [Security and privacy](SECURITY.md) · [Source history](https://github.com/fruscai/braiin-lab/commits/main/)
+
 A small macOS menu bar overlay for open ChatGPT windows, Codex agents, side conversations and documents. This is an independent experimental project. It has no affiliation with OpenAI.
 
 **Use it for monitoring.** Background writes to conversations owned by the desktop app remain experimental. Do not rely on the overlay for time-sensitive requests. Confirm decisions in the original chat.
@@ -32,12 +34,30 @@ For live acceptance, use owner-approved existing chats only. Compare the visible
 
 For an MCPFS catalog, use this file as the canonical source for `project://braiin-lab/README.md` with projection `resources/project/braiin-lab/README.md`. No mount or extra copy is needed.
 
+## Finding a missing window
+
+[Reader.swift](Reader.swift) discovers windows and checks their controls. [Stack.swift](Stack.swift) renders the panel. [GoalEditor.swift](GoalEditor.swift) contains the goal editing view. Start with the reader when a window is missing and the panel when a matched row displays incorrectly.
+
+On macOS, run `sh verify.sh` from a Git checkout with the Swift compiler installed. It builds the staged index in a temporary directory, checks the signature and validates the bundle. The final line is `Clean bundle verification passed`. The script does not launch the overlay.
+
+**Troubleshooting.** An unexpected path error concerns the Git index. Inspect `git diff --cached --name-only` and compare it with the list in [verify.sh](verify.sh). An empty panel after launch is a separate issue. Check the running copy’s Accessibility access before changing discovery code.
+
+Read [Security and privacy](SECURITY.md) before allowing access. A successful build does not establish that a window belongs to the intended conversation.
+
 ## Contributing
 
-For a window discovery change, describe the window type and the expected row. Use fictional titles and omit message previews. These checks validate the scripts and property list only. Run `sh verify.sh` to check the staged build before trying the menu bar app.
+For a window discovery change, describe the window type and the expected row. Use fictional titles and omit message previews. The short checks below validate the scripts and property list only. Use the full build check above before trying the menu bar app.
 
 From the repository root, run the following check in a POSIX shell.
 
 ```sh
 sh -n build.sh && sh -n verify.sh && plutil -lint Info.plist
 ```
+
+Keep the staged file check intact. Report the macOS and Swift versions, the failing step and whether the window was minimized. Do not attach the window contents.
+
+## Source status
+
+**December 26, 2026.** The temporary macOS build passed the property list and signature checks. Accessibility, window matching and message delivery require a separate live session.
+
+No GitHub release was published as of this check. Use the source history above to identify the revision you tested.
