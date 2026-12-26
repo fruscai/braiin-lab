@@ -31,3 +31,13 @@ Run `sh verify.sh` from a Git checkout to check the staged file list, common pri
 For live acceptance, use owner-approved existing chats only. Compare the visible title and active turn, move to another Space while leaving that window unminimized, and verify each user-initiated change in the original conversation. A successful Steer must reach the same turn exactly once. A Goal edit must persist with the requested status. Confirm an answered question disappears on both sides. Check that focus and unrelated windows are unchanged.
 
 For an MCPFS catalog, use this file as the canonical source for `project://braiin-lab/README.md` with projection `resources/project/braiin-lab/README.md`. No mount or extra copy is needed.
+
+## Contributing
+
+For a window discovery change, describe the window type and the expected row. Use fictional titles and omit message previews. These checks validate the scripts and property list only. Run `sh verify.sh` to check the staged build before trying the menu bar app.
+
+From the repository root, run the following check in a POSIX shell.
+
+```sh
+sh -n build.sh && sh -n verify.sh && plutil -lint Info.plist
+```
